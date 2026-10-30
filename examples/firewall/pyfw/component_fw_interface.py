@@ -4,6 +4,7 @@ from typing import Dict, Iterator, Optional
 from pyfw.component_arp import ArpRequester, ArpResponder
 from pyfw.component_base import Component
 from pyfw.component_bridge import Bridge
+from pyfw.component_dhcp import DhcpServer
 from pyfw.component_filter import Filter
 from pyfw.component_net_interface import NetworkInterface
 from pyfw.component_net_virt import NetVirtRx, NetVirtTx
@@ -21,6 +22,13 @@ class FirewallInterface(NetworkInterface):
                          mac=network_interface.mac,
                          ip=network_interface.ip,
                          subnet_bits=network_interface.subnet_bits,
+                         include_dhcp_server=network_interface.include_dhcp_server,
+                         dhcp_pool_start=network_interface.dhcp_pool_start,
+                         dhcp_pool_size=network_interface.dhcp_pool_size,
+                         dhcp_dns=network_interface.dhcp_dns,
+                         dhcp_lease_time=network_interface.dhcp_lease_time,
+                         dhcp_domain=network_interface.dhcp_domain,
+                         dhcp_authoritative=network_interface.dhcp_authoritative,
                          priorities=network_interface.priorities)
 
         self._fw_ports: list[FirewallPort] = []
@@ -29,6 +37,7 @@ class FirewallInterface(NetworkInterface):
         self._arp_requester: Optional[ArpRequester] = None
         self._arp_responder: Optional[ArpResponder] = None
         self._bridge: Optional[Bridge] = None
+        self._dhcp_server: Optional[DhcpServer] = None
         self._filters: Dict[int, Filter] = dict()
         self._rx_dma_region: Optional[FirewallMemoryRegion] = None
         self._net_system: Optional[TrackedNet] = None
@@ -101,6 +110,17 @@ class FirewallInterface(NetworkInterface):
         self._bridge = bridge
 
     @property
+    def dhcp_server(self) -> DhcpServer:
+        assert self._dhcp_server is not None
+        return self._dhcp_server
+
+    @dhcp_server.setter
+    def dhcp_server(self, dhcp_server: DhcpServer):
+        assert self.include_dhcp_server
+        assert dhcp_server is not None
+        self._dhcp_server = dhcp_server
+
+    @property
     def rx_dma_region(self) -> FirewallMemoryRegion:
         assert self._rx_dma_region is not None
         return self._rx_dma_region
@@ -130,5 +150,7 @@ class FirewallInterface(NetworkInterface):
         yield self.arp_requester
         yield self.arp_responder
         yield self.bridge
+        if self.include_dhcp_server:
+            yield self.dhcp_server
         for ip_filter in self.filters.values():
             yield ip_filter

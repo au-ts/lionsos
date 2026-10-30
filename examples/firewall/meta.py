@@ -18,6 +18,7 @@ from pyfw.memory_layout import (
 from pyfw.specs import TrackedNet, FirewallMemoryRegion, NetworkDevice, render_system
 from pyfw.component_arp import ArpRequester, ArpResponder
 from pyfw.component_bridge import Bridge
+from pyfw.component_dhcp import DhcpServer
 from pyfw.component_filter import Filter
 from pyfw.component_icmp import IcmpModule
 from pyfw.component_net_virt import NetVirtRx, NetVirtTx
@@ -34,6 +35,9 @@ from pyfw.constants import (
     arp_eth_opcode_request,
     arp_eth_opcode_response,
     eththype_ip,
+    ipv4_proto_udp,
+    dhcp_server_port,
+    dhcp_arp_probe_retries,
 )
 from pyfw.component_fw_interface import FirewallInterface
 
@@ -67,6 +71,8 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
         iface.arp_requester = ArpRequester(iface, iface.priorities.arp_requester)
         iface.arp_responder = ArpResponder(iface, iface.priorities.arp_responder)
         iface.bridge = Bridge(iface, iface.priorities.bridge)
+        if iface.include_dhcp_server:
+            iface.dhcp_server = DhcpServer(iface, iface.priorities.dhcp_server)
 
         iface.filters = {
             protocol:
@@ -193,6 +199,8 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
                 f"{port.out_dir}/net_driver.data",
             )
 
+    embed_dhcp_configs(obj_copy)
+
     # Serialize firewall configs- this implicitly finalises all configs
     serialize_all_fw_configs(router, webserver, icmp_module, obj_copy)
 
@@ -230,6 +238,10 @@ def register_pds(
             copy_elf(component.pd.program_image[:-5], component.pd.program_image[:-5], iface.index)
             BuildConstants.sdf().add_pd(component.pd)
 
+        if iface.include_dhcp_server:
+            copy_elf("dhcp_server", "dhcp_server", iface.index)
+            BuildConstants.sdf().add_pd(iface.dhcp_server.pd)
+
         for ip_filter in iface.filters.values():
             copy_elf(ip_filter.pd.program_image[:-5], ip_filter.pd.program_image[:-5], iface.index)
             BuildConstants.sdf().add_pd(ip_filter.pd)
@@ -260,18 +272,28 @@ def wire_interface_connections(
         # Router needs access to the ARP cache
         router.interfaces[iface.index].arp_cache = iface.arp_requester.share_cache(router)
 
+        if iface.include_dhcp_server:
+            iface.rx_virtualiser.add_active_net_client(
+                iface.dhcp_server,
+                eththype_ip,
+                ipv4_proto_udp,
+                port=dhcp_server_port,
+                tx=True,
+            )
+
+            iface.dhcp_server.arp_queue = iface.arp_requester.add_arp_client(
+                iface.dhcp_server, max_retries=dhcp_arp_probe_retries
+            )
+
         for protocol, ip_filter in iface.filters.items():
             # Filter receives traffic from the Rx virtualiser
-            iface.rx_virtualiser.add_active_net_client(
-                ip_filter, eththype_ip, protocol
-            )
+            iface.rx_virtualiser.add_active_net_client(ip_filter, eththype_ip, protocol)
 
             # Filter transmits traffic to the router
             assert router.interfaces[iface.index].filters is not None
             router.interfaces[iface.index].filters.append(
                 ip_filter.connect_router(router)
             )
-
 
         # Router needs access to the Rx DMA region
         router.interfaces[iface.index].data = iface.rx_dma_region.map(router.pd, "rw")
@@ -289,6 +311,8 @@ def wire_interface_connections(
         # Add timer clients
         timer_system.add_client(iface.arp_requester.pd)
         timer_system.add_client(iface.bridge.pd)
+        if iface.include_dhcp_server:
+            timer_system.add_client(iface.dhcp_server.pd)
 
 
 def wire_virtualiser_connections() -> None:
@@ -345,6 +369,14 @@ def wire_webserver_connections(
         # Webserver returns buffers to the Rx virtualiser
         webserver.interfaces[iface.index].rx_free = iface.rx_virtualiser.add_free_fw_client(webserver)
 
+        # Webserver observes DHCP leases through a read-only mapping
+        if iface.include_dhcp_server:
+            dhcp = iface.dhcp_server
+            webserver.interfaces[iface.index].lease_table = dhcp.share_lease_table(webserver)
+            webserver.interfaces[iface.index].lease_table_capacity = dhcp.lease_table_capacity
+            webserver.interfaces[iface.index].lease_pool_start = dhcp.pool_start
+            webserver.interfaces[iface.index].lease_pool_size = dhcp.pool_size
+
         # Webserver needs to be connected to all filters
         for ip_filter in iface.filters.values():
             assert webserver.interfaces[iface.index].filters is not None
@@ -353,6 +385,19 @@ def wire_webserver_connections(
             )
 
     return webserver_lib_sddf_lwip
+
+def embed_dhcp_configs(obj_copy_path: str) -> None:
+    """Embed sDDF resources only for DHCP servers present in this system."""
+    for iface in fw_interfaces:
+        if not iface.include_dhcp_server:
+            continue
+        dhcp = iface.dhcp_server
+        for section, data_path in (
+            ("net_client_config", f"{iface.out_dir}/net_client_{dhcp.name}.data"),
+            ("timer_client_config", f"{BuildConstants.output_dir()}/timer_client_{dhcp.name}.data"),
+        ):
+            update_elf_section(obj_copy_path, dhcp.pd.program_image, section, data_path)
+
 
 def serialize_all_fw_configs(
     router: Router,

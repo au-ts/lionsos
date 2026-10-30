@@ -7,6 +7,7 @@ from pyfw.constants import (
     supported_protocols,
 )
 from config_structs import (
+    RegionResource,
     Mac802Bytes,
     FwWebserverConfig,
     FwWebserverInterfaceConfig,
@@ -41,6 +42,10 @@ class Webserver(Component, FwWebserverConfig):
                     filters=[],
                     data=None,
                     rx_free=None,
+                    lease_table=RegionResource(vaddr=0, size=0),
+                    lease_table_capacity=0,
+                    lease_pool_start=0,
+                    lease_pool_size=0,
                 )
             )
 
@@ -60,3 +65,10 @@ class Webserver(Component, FwWebserverConfig):
             assert iface.ip is not None and iface.ip != 0
             assert iface.name is not None and iface.name != ""
             assert iface.filters is not None and len(iface.filters) == len(supported_protocols)
+            assert iface.lease_table is not None
+            if iface.lease_pool_size:
+                assert iface.lease_table.vaddr != 0
+                assert 0 < iface.lease_pool_size <= iface.lease_table_capacity
+                assert iface.lease_pool_start != 0
+            else:
+                assert iface.lease_table.vaddr == 0 and iface.lease_table_capacity == 0

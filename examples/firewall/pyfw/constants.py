@@ -9,7 +9,7 @@ from pyfw.memory_layout import (
     UINT64_BYTES,
 )
 from pyfw.component_net_interface import NetworkInterface
-from config_structs import FwRule, FwRoutingEntry
+from config_structs import FwDhcpMaxLeases, FwRule, FwRoutingEntry
 
 ### ----------------------------------------------------------------------- ###
 ### System constants set pre-build, or immediately by the metaprogram ###
@@ -42,7 +42,7 @@ class BuildConstants:
     _output_dir: Optional[str] = None
 
     # Number of network interfaces
-    _num_interfaces: int = None
+    _num_interfaces: Optional[int] = None
 
     @classmethod
     def set_sdf(cls, sdf: SystemDescription) -> None:
@@ -73,7 +73,7 @@ class BuildConstants:
         cls._num_interfaces = num_interfaces
 
     @classmethod
-    def num_interfaces(cls) -> SystemDescription:
+    def num_interfaces(cls) -> Optional[int]:
         assert cls._num_interfaces is not None
         return cls._num_interfaces
 
@@ -252,6 +252,18 @@ arp_cache_buffer = FirewallDataStructure(
 )
 arp_cache_region = FirewallMemoryRegions(data_structures=[arp_cache_buffer])
 
+arp_max_retries = 5
+dhcp_arp_probe_retries = 2
+
+# --------------------------------------------- #
+# DHCP server
+dhcp_lease_buffer = FirewallDataStructure(
+    elf_name="dhcp_server.elf",
+    c_name="fw_dhcp_lease",
+    capacity=FwDhcpMaxLeases,
+)
+dhcp_lease_region = FirewallMemoryRegions(data_structures=[dhcp_lease_buffer])
+
 # --------------------------------------------- #
 # Router packet waiting linked list node pool
 arp_packet_queue_buffer = FirewallDataStructure(
@@ -318,9 +330,16 @@ filter_instances_region = FirewallMemoryRegions(
 eththype_ip = 0x0800
 ethtype_arp = 0x0806
 
+# Ethernet protocols (subtypes)
+ipv4_proto_tcp = 0x06
+ipv4_proto_udp = 0x11
+
 # Ethernet ARP opcodes
 arp_eth_opcode_request = 1
 arp_eth_opcode_response = 2
+
+# TCP/UDP port numbers
+dhcp_server_port = 67
 
 maxPortNum = 65535
 

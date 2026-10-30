@@ -39,6 +39,7 @@ FIREWALL_FILTERS := $(FIREWALL_SRC_DIR)/filters
 FIREWALL_ICMP := $(FIREWALL_SRC_DIR)/icmp
 FIREWALL_ROUTING := $(FIREWALL_SRC_DIR)/routing
 FIREWALL_ARP := $(FIREWALL_SRC_DIR)/arp
+FIREWALL_DHCP := $(FIREWALL_SRC_DIR)/dhcp
 
 METAPROGRAM := $(FIREWALL_SRC_DIR)/meta.py
 
@@ -59,12 +60,13 @@ FIREWALL_CONFIG_HEADERS := \
 PYFW_CLASS_FILES := $(wildcard $(FIREWALL_SRC_DIR)/pyfw/*)
 
 IMAGES += arp_requester.elf arp_responder.elf routing.elf micropython.elf \
+		  dhcp_server.elf \
 		  firewall_bridge.elf firewall_network_virt_rx.elf firewall_network_virt_tx.elf \
 		  timer_driver.elf serial_driver.elf serial_virt_tx.elf \
 		  icmp_filter.elf udp_filter.elf tcp_filter.elf icmp_module.elf \
 		  eth_driver0.elf eth_driver1.elf
 
-DEPS := $(IMAGES:.elf=.d)
+DEPS := $(IMAGES:.elf=.d) dhcp_protocol.d
 
 SYSTEM_FILE := firewall.system
 
@@ -84,7 +86,7 @@ LIBS := -lmicrokit -Tmicrokit.ld -lc libsddf_util_debug.a
 
 $(ETH_DRIV) $(IMAGES): $(LIONS_LIBC)/lib/libc.a libsddf_util_debug.a
 
-vpath %.c $(SDDF) $(FIREWALL_SRC_DIR) $(FIREWALL_NET_COMPONENTS) $(FIREWALL_FILTERS) $(FIREWALL_ICMP) $(FIREWALL_ROUTING) $(FIREWALL_ARP)
+vpath %.c $(SDDF) $(FIREWALL_SRC_DIR) $(FIREWALL_NET_COMPONENTS) $(FIREWALL_FILTERS) $(FIREWALL_ICMP) $(FIREWALL_ROUTING) $(FIREWALL_ARP) $(FIREWALL_DHCP)
 
 MICROPYTHON_LIBMATH := $(LIBMATH)
 MICROPYTHON_EXEC_MODULE := ui_server.py
@@ -119,6 +121,9 @@ arp_requester.elf: arp_requester.o libsddf_util.a
 	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
 
 arp_responder.elf: arp_responder.o libsddf_util.a
+	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
+
+dhcp_server.elf: dhcp_server.o dhcp_protocol.o
 	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
 
 routing.elf: routing.o packet_queue.o routing_table.o libsddf_util.a

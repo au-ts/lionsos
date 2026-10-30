@@ -38,22 +38,22 @@ export FW_IP=(172.16.2.1 192.168.1.1 10.0.2.1)
 export FW_WEBSERVER_IP=192.168.1.1
 
 # Network bits of the firewall's subnets
-export FW_SUBNET=(12 24 24)
+export FW_SUBNET=(16 24 24)
 
 # Firewall subnet broadcast addresses
-export BROADCAST_IP=(172.31.255.255 192.168.1.255 10.0.2.255)
+export BROADCAST_IP=(172.16.255.255 192.168.1.255 10.0.2.255)
 
 # IP addresses of the root task in each subnet
 export ROOT_IP=(172.16.2.2 192.168.1.2 10.0.2.2)
 
 # IP addresses of the testing hosts in each subnet
-export HOST_IP=(172.16.2.200 192.168.1.100 10.0.2.100)
+export HOST_IP=(172.16.2.200 192.168.1.50 10.0.2.100)
 
 # Non-existent host IP addresses
-export BAD_HOST_IP=(172.16.2.201 192.168.1.101 10.0.2.101)
+export BAD_HOST_IP=(172.16.2.201 192.168.1.51 10.0.2.101)
 
 # Non-existent net IP addresses
-export BAD_NET_IP=(173.16.2.201 193.168.1.101 10.0.3.101)
+export BAD_NET_IP=(173.16.2.201 193.168.1.51 10.0.3.101)
 
 # Number of interfaces of the firewall
 export FW_INTERFACE_COUNT="${#FW_IP[@]}"

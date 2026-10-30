@@ -7,6 +7,7 @@ from pyfw.constants import (
     arp_cache_region,
     arp_queue_buffer,
     arp_queue_region,
+    arp_max_retries,
     BuildConstants,
 )
 from pyfw.component_net_interface import NetworkInterface
@@ -16,6 +17,7 @@ from config_structs import (
     FwArpConnection,
     FwArpRequesterConfig,
     FwArpResponderConfig,
+    FwMaxArpRequesterClients,
     RegionResource,
 )
 
@@ -49,17 +51,22 @@ class ArpRequester(Component, FwArpRequesterConfig):
             mac_addr=net_interface.mac_list,
             ip=net_interface.ip_int,
             arp_clients=[],
+            client_max_retries=[],
             arp_cache=self._arp_cache_mr.map(self.pd, "rw"),
             arp_cache_capacity=arp_cache_buffer.capacity,
         )
-
 
     # Add a client to the ARP requester - allows the client to make ARP requests
     # and receive responses. Returns client ARP connection.
     def add_arp_client(
         self,
         client: Component,
+        max_retries: int = arp_max_retries,
     ) -> FwArpConnection:
+        assert self.arp_clients is not None
+        assert self.client_max_retries is not None
+        assert len(self.arp_clients) < FwMaxArpRequesterClients
+        assert 0 < max_retries <= 0xFF
 
         # Create and map the ARP request queue memory region
         arp_req_mr = FirewallMemoryRegion(
@@ -80,14 +87,23 @@ class ArpRequester(Component, FwArpRequesterConfig):
         ch = SDF_Channel(client.pd, self.pd)
         BuildConstants.sdf().add_channel(ch)
 
-        assert self.arp_clients is not None
         self.arp_clients.append(
-            FwArpConnection(request=arp_req_region, response=arp_res_region,
-                                   capacity=arp_queue_buffer.capacity, ch=ch.pd_b_id)
+            FwArpConnection(
+                request=arp_req_region,
+                response=arp_res_region,
+                capacity=arp_queue_buffer.capacity,
+                ch=ch.pd_b_id,
+            )
         )
 
-        return FwArpConnection(request=client_req_region, response=client_res_region,
-                               capacity=arp_queue_buffer.capacity, ch=ch.pd_a_id)
+        self.client_max_retries.append(max_retries)
+
+        return FwArpConnection(
+            request=client_req_region,
+            response=client_res_region,
+            capacity=arp_queue_buffer.capacity,
+            ch=ch.pd_a_id,
+        )
 
     # Maps the ARP entry cache read-only into another PD
     def share_cache(self, client: Component) -> RegionResource:
@@ -97,6 +113,14 @@ class ArpRequester(Component, FwArpRequesterConfig):
     def finalise_config(self) -> None:
         assert self.mac_addr is not None and len(self.mac_addr) == Mac802Bytes
         assert self.ip is not None and self.ip != 0
+
+        assert (
+            self.arp_clients is not None
+            and self.client_max_retries is not None
+            and len(self.arp_clients) <= FwMaxArpRequesterClients
+            and len(self.arp_clients) == len(self.client_max_retries)
+        )
+
 
 class ArpResponder(Component, FwArpResponderConfig):
     def __init__(

@@ -7,6 +7,9 @@ from pyfw.constants import (
     BuildConstants,
     dma_buffer_queue,
     dma_buffer_queue_region,
+    eththype_ip,
+    ipv4_proto_tcp,
+    ipv4_proto_udp,
 )
 from pyfw.specs import FirewallMemoryRegion, TrackedNet
 from config_structs import (
@@ -41,14 +44,17 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
             interface=net_interface.index,
             active_client_ethtypes=[],
             active_client_subtypes=[],
+            active_client_ports=[],
             free_clients=[],
         )
 
-    def add_active_net_client(self,
-                              client: Component,
-                              ethtype: int,
-                              subtype: int,
-                              tx: bool = False
+    def add_active_net_client(
+        self,
+        client: Component,
+        ethtype: int,
+        subtype: int,
+        port: int = 0,
+        tx: bool = False,
     ) -> None:
 
         # Add sDDF net client
@@ -57,11 +63,34 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
         # Ensure traffic type is unique
         assert self.active_client_ethtypes is not None
         assert self.active_client_subtypes is not None
+        assert self.active_client_ports is not None
+
+        assert 0 <= port <= 0xFFFF
+
+        # Only allow non-zero port for TCP/UDP traffic
+        assert port == 0 or (
+            ethtype == eththype_ip and subtype in (ipv4_proto_tcp, ipv4_proto_udp)
+        )
+
         for cli in range(len(self.active_client_ethtypes)):
-            assert self.active_client_ethtypes[cli] != ethtype or self.active_client_subtypes[cli] != subtype
+            # assert self.active_client_ethtypes[cli] != ethtype or self.active_client_subtypes[cli] != subtype
+            same_traffic = (
+                self.active_client_ethtypes[cli] == ethtype
+                and self.active_client_subtypes[cli] == subtype
+            )
+
+            # Must be different ethtype+subtype, or not overlapping ports
+            assert not same_traffic or self.active_client_ports[cli] != port
+
+            # If same ethtype+subtype, then we can't have the same port
+            # We also can't have a wildcard first, or that would hide this rule
+            assert not (
+                same_traffic and self.active_client_ports[cli] == 0 and port != 0
+            )
         # Set what traffic gets forwarded to the client
         self.active_client_ethtypes.append(ethtype)
         self.active_client_subtypes.append(subtype)
+        self.active_client_ports.append(port)
 
     def add_free_fw_client(self, client: Component) -> FwConnectionResource:
         # Create return queue for DMA buffers
@@ -90,7 +119,12 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
     def finalise_config(self) -> None:
         assert self.active_client_ethtypes is not None
         assert self.active_client_subtypes is not None
-        assert len(self.active_client_ethtypes) == len(self.active_client_subtypes)
+        assert self.active_client_ports is not None
+        assert (
+            len(self.active_client_ethtypes)
+            == len(self.active_client_subtypes)
+            == len(self.active_client_ports)
+        )
 
 
 class NetVirtTx(Component, FwNetVirtTxConfig):

@@ -30,6 +30,8 @@ OSErrOutOfMemory = 11
 OSErrInternalError = 12
 OSErrUnsupportedAction = 13
 OSErrInvalidInput = 14
+OSErrNoDhcpServer = 15
+OSErrInvalidLeaseNum = 16
 
 OSErrStrings = [
     "Ok.",
@@ -46,7 +48,9 @@ OSErrStrings = [
     "Internal data structures are already at capacity.",
     "Unknown internal error.",
     "Unsupported action for the protocol selected.",
-    "Input supplied does not match the format of the field."
+    "Input supplied does not match the format of the field.",
+    "Interface has no DHCP server.",
+    "Lease number supplied is negative or outside the lease pool."
 ]
 
 UnknownErrStr = "Unexpected unknown error."
@@ -65,6 +69,8 @@ actionNums = {
 }
 
 defaultActionRuleIdx = 0
+
+leaseStates = ("Free", "Probing", "Offered", "Bound", "Declined")
 
 ############ Helper Functions ############
 
@@ -427,6 +433,43 @@ def getPing(request, interfaceInt):
         return {"error": UnknownErrStr}, 404
 
 
+###### DHCP lease methods ######
+
+# Get DHCP lease status for each interface with a DHCP server
+@app.route("/api/leases", methods=["GET"])
+def getLeases(request):
+    try:
+        interfaces = []
+        for i in range(lions_firewall.interface_count_get()):
+            if not lions_firewall.dhcp_enabled(i):
+                continue
+            leases = []
+            for n in range(lions_firewall.dhcp_lease_count(i)):
+                lease = lions_firewall.dhcp_lease_get_nth(i, n)
+                if lease is None:
+                    continue
+                state = lease[3]
+                leases.append({
+                    "ip": intToIp(lease[0]),
+                    "mac": tupleToMac(lease[1]),
+                    "hostname": lease[2],
+                    "state": leaseStates[state] if 0 <= state < len(leaseStates) else "Unknown",
+                    "expires_in": lease[4],
+                })
+            interfaces.append({
+                "interface": lions_firewall.interface_name_get(i),
+                "leases": leases,
+            })
+        return {"interfaces": interfaces}, 200, {"Cache-Control": "no-store"}
+    except OSError as OSErr:
+        message = OSErrStrings[OSErr.errno] if 0 <= OSErr.errno < len(OSErrStrings) else UnknownErrStr
+        print(f"UI SERVER|ERR: OS Error: getLeases: {message}")
+        return {"error": message}, 500
+    except Exception as exception:
+        print(f"UI SERVER|ERR: Unknown Error: getLeases: {exception}.")
+        return {"error": UnknownErrStr}, 500
+
+
 ############ Web UI routes ############
 
 @app.route("/")
@@ -442,7 +485,7 @@ def index(request):
   <body>
     <h1>Firewall Configuration</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
     </nav>
   </body>
 </html>
@@ -462,7 +505,7 @@ def index(request):
   <body>
     <h1>Firewall Configuration</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
     </nav>
     <div id="interfaces-container">
       <table border="1">
@@ -524,7 +567,7 @@ def config(request):
   <body>
     <h1>Routing Configuration Page</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
     </nav>
 
     <h2>Routing Table</h2>
@@ -684,7 +727,7 @@ def rules(request, protocol):
   <body>
     <h1>Firewall Rules</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
     </nav>
     <div style="display: flex; flex-direction: column; margin-top: 1rem">
       <a href="/rules/udp">UDP</a>
@@ -920,7 +963,7 @@ def rules(request):
   <body>
     <h1>Firewall Rules</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
     </nav>
     <div style="display: inline-block; margin-top: 1rem">
       <a href="/rules/udp">UDP</a>
@@ -963,7 +1006,7 @@ def ping_settings(request):
   <body>
     <h1>Ping Response Settings</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
   </nav>
 
     <h2>Toggle Ping Response</h2>
@@ -1061,5 +1104,137 @@ def ping_settings(request):
 </html>
 """
     return Response(body=html, headers={'Content-Type': 'text/html'})
+
+@app.route("/dhcp_leases")
+def dhcp_leases(request):
+    html = """
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>DHCP Leases</title>
+    <link rel="stylesheet" href="/main.css">
+  </head>
+  <body>
+    <h1>DHCP Leases</h1>
+    <nav>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases" aria-current="page">DHCP Leases</a>
+    </nav>
+    <p>Addresses reserved or assigned by each interface's DHCP server.</p>
+    <button id="refresh-leases" type="button">Refresh</button>
+    <p id="leases-status" role="status">Loading lease data...</p>
+    <div id="leases-container"></div>
+    <script>
+      var loadingLeases = false;
+
+      function formatExpiry(seconds) {
+        if (seconds <= 0) {
+          return "Expired";
+        }
+        var hours = Math.floor(seconds / 3600);
+        var minutes = Math.floor((seconds % 3600) / 60);
+        if (hours > 0) {
+          return hours + "h " + minutes + "m";
+        }
+        if (minutes > 0) {
+          return minutes + "m " + (seconds % 60) + "s";
+        }
+        return seconds + "s";
+      }
+
+      function appendCell(row, tag, text) {
+        var cell = document.createElement(tag);
+        cell.textContent = text;
+        if (tag === "th") {
+          cell.scope = "col";
+        }
+        row.appendChild(cell);
+      }
+
+      function loadLeases() {
+        if (loadingLeases) {
+          return;
+        }
+        loadingLeases = true;
+        var refresh = document.getElementById("refresh-leases");
+        var status = document.getElementById("leases-status");
+        var container = document.getElementById("leases-container");
+        refresh.disabled = true;
+        fetch("/api/leases", { cache: "no-store" })
+          .then(function(response) {
+            if (!response.ok) {
+              throw new Error("Error retrieving leases. Select Refresh to try again.");
+            }
+            return response.json();
+          })
+          .then(function(data) {
+            if (data.error) {
+              throw new Error(data.error);
+            }
+            container.textContent = "";
+            if (data.interfaces.length === 0) {
+              status.textContent = "DHCP is not enabled on any interface.";
+              return;
+            }
+            data.interfaces.forEach(function(info) {
+              var heading = document.createElement("h2");
+              heading.textContent = info.interface;
+              container.appendChild(heading);
+              var wrapper = document.createElement("div");
+              wrapper.style.overflowX = "auto";
+              var table = document.createElement("table");
+              table.setAttribute("border", "1");
+              var thead = document.createElement("thead");
+              var header = document.createElement("tr");
+              ["IP", "MAC Address", "Hostname", "State", "Time Remaining"].forEach(function(label) {
+                appendCell(header, "th", label);
+              });
+              thead.appendChild(header);
+              table.appendChild(thead);
+              var tbody = document.createElement("tbody");
+              if (info.leases.length === 0) {
+                var emptyRow = document.createElement("tr");
+                var emptyCell = document.createElement("td");
+                emptyCell.colSpan = 5;
+                emptyCell.textContent = "No leases";
+                emptyRow.appendChild(emptyCell);
+                tbody.appendChild(emptyRow);
+              }
+              info.leases.forEach(function(lease) {
+                var row = document.createElement("tr");
+                appendCell(row, "td", lease.ip);
+                appendCell(row, "td", lease.mac);
+                appendCell(row, "td", lease.hostname || "-");
+                appendCell(row, "td", lease.state);
+                appendCell(row, "td", formatExpiry(lease.expires_in));
+                tbody.appendChild(row);
+              });
+              table.appendChild(tbody);
+              wrapper.appendChild(table);
+              container.appendChild(wrapper);
+            });
+            status.textContent = "Updates every 5 seconds.";
+          })
+          .catch(function(error) {
+            container.textContent = "";
+            status.textContent = error.message || "Error retrieving leases. Select Refresh to try again.";
+          })
+          .then(function() {
+            loadingLeases = false;
+            refresh.disabled = false;
+          });
+      }
+
+      document.addEventListener("DOMContentLoaded", function() {
+        document.getElementById("refresh-leases").addEventListener("click", loadLeases);
+        loadLeases();
+        setInterval(loadLeases, 5000);
+      });
+    </script>
+  </body>
+</html>
+"""
+    return Response(body=html, headers={"Content-Type": "text/html"})
 
 app.run(debug=True, port=80)

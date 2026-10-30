@@ -31,7 +31,7 @@ net_queue_handle_t tx_queue;
 
 serial_queue_handle_t serial_tx_queue_handle;
 
-/* Queues hold ARP requests/responses for router and webserver */
+/* Queues hold ARP requests/responses for clients */
 fw_queue_t arp_req_queue[FW_MAX_ARP_REQUESTER_CLIENTS];
 fw_queue_t arp_resp_queue[FW_MAX_ARP_REQUESTER_CLIENTS];
 
@@ -44,15 +44,19 @@ static bool transmitted;
 /* Keep track of which clients require notification */
 static bool notify_client[FW_MAX_ARP_REQUESTER_CLIENTS] = { false };
 
-#define ARP_MAX_RETRIES 5               /* How many times the ARP requester will send out an ARP request. */
 #define ARP_RETRY_TIMER_S 1             /* How often to retry an ARP request, in seconds. */
 #define ARP_RETRY_TIMER_NS (ARP_RETRY_TIMER_S * NS_IN_S)
 #define ARP_CACHE_LIFE_M 5              /* The lifetime of the ARP cache in minutes. After this time elapses, the cache is flushed. */
 #define ARP_CACHE_LIFE_NS ((ARP_CACHE_LIFE_M * 60) * NS_IN_S)
 #define ARP_TICKS_PER_FLUSH (ARP_CACHE_LIFE_NS / ARP_RETRY_TIMER_NS) /* Number of arp ticks per arp cache flushing. */
+#define ARP_UNREACHABLE_LIFE_S 5        /* How often unreachable cache entries are flushed, in seconds. */
+#define ARP_TICKS_PER_UNREACHABLE_FLUSH (ARP_UNREACHABLE_LIFE_S / ARP_RETRY_TIMER_S)
 
 /* Time that we will flush the arp queue (to the closest arp retry timer tick). */
 uint64_t ticks_to_flush = ARP_TICKS_PER_FLUSH;
+
+/* Time that we will flush unreachable cache entries (to the closest arp retry timer tick). */
+uint64_t ticks_to_unreachable_flush = ARP_TICKS_PER_UNREACHABLE_FLUSH;
 
 static void generate_arp(net_buff_desc_t *buffer, uint32_t ip)
 {
@@ -158,7 +162,8 @@ static void process_responses()
                                 fw_arp_request_t response = fw_arp_response_from_entry(entry);
                                 fw_enqueue(&arp_resp_queue[client], &response);
                                 notify_client[client] = true;
-                                LOG_FIREWALL("ARP REQUESTER", "received response for client %u, ip %s. MAC[0] = %x, "
+                                LOG_FIREWALL("ARP REQUESTER",
+                                             "received response for client %u, ip %s. MAC[0] = %x, "
                                              "MAC[5] = %x on interface %u\n",
                                              client, ipaddr_to_string(arp_resp->ipsrc_addr, ip_addr_buf0),
                                              arp_resp->hwsrc_addr[0], arp_resp->hwsrc_addr[5], arp_config.interface);
@@ -196,6 +201,18 @@ static void process_responses()
     }
 }
 
+static uint8_t entry_max_retries(const fw_arp_entry_t *entry)
+{
+    uint8_t max_retries = 0;
+    for (uint8_t client = 0; client < arp_config.num_arp_clients; client++) {
+        if ((entry->client & BIT(client)) && arp_config.client_max_retries[client] > max_retries) {
+            max_retries = arp_config.client_max_retries[client];
+        }
+    }
+
+    return max_retries;
+}
+
 /* Returns the number of ARP entry retries. */
 static uint16_t process_retries(void)
 {
@@ -206,7 +223,7 @@ static uint16_t process_retries(void)
             continue;
         }
 
-        if (entry->num_retries >= ARP_MAX_RETRIES) {
+        if (entry->num_retries >= entry_max_retries(entry)) {
             /* Node is now considered unreachable */
             entry->state = ARP_STATE_UNREACHABLE;
 
@@ -244,6 +261,25 @@ static uint16_t process_retries(void)
     }
 
     return pending_requests;
+}
+
+/* Flush negative results separately so we can flush them more frequently.
+This is mostly useful for DHCP, as it will use an unreachable entry to hand out
+an IP address, which would promptly make it reachable again. */
+static uint16_t arp_table_flush_unreachable(void)
+{
+    uint16_t flushed = 0;
+    for (uint16_t i = 0; i < arp_table.capacity; i++) {
+        fw_arp_entry_t *entry = arp_table.entries + i;
+        if (entry->state != ARP_STATE_UNREACHABLE) {
+            continue;
+        }
+
+        entry->state = ARP_STATE_INVALID;
+        flushed++;
+    }
+
+    return flushed;
 }
 
 /* Flush all non pending cache entries */
@@ -292,34 +328,44 @@ void init(void)
 
 void notified(microkit_channel ch)
 {
-    if (ch == arp_config.arp_clients[0].ch || (arp_config.num_arp_clients == 2 && ch == arp_config.arp_clients[1].ch)) {
-        process_requests();
-    }
     if (ch == net_config.rx.id) {
         process_responses();
     } else if (ch == timer_config.driver_id) {
-        ticks_to_flush--;
-        if (ticks_to_flush != 0) {
-            uint16_t retries = process_retries();
+        ticks_to_unreachable_flush--;
+        if (ticks_to_unreachable_flush == 0) {
+            uint16_t flushed = arp_table_flush_unreachable();
 
-            if (retries > 0) {
-                LOG_FIREWALL("ARP REQUESTER", "processed %u retries for tick %lu on interface %u\n", retries,
-                            ticks_to_flush, arp_config.interface);
+            if (flushed > 0) {
+                LOG_FIREWALL("ARP REQUESTER", "flushed %u unreachable entries from cache on interface %u\n", flushed,
+                             arp_config.interface);
             }
 
-        } else {
+            ticks_to_unreachable_flush = ARP_TICKS_PER_UNREACHABLE_FLUSH;
+        }
+
+        ticks_to_flush--;
+        if (ticks_to_flush == 0) {
             uint16_t flushed = arp_table_flush();
 
             if (flushed > 0) {
                 LOG_FIREWALL("ARP REQUESTER", "flushed %u entries from cache on interface %u\n", flushed,
-                            arp_config.interface);
+                             arp_config.interface);
             }
 
             ticks_to_flush = ARP_TICKS_PER_FLUSH;
         }
 
+        uint16_t retries = process_retries();
+        if (retries > 0) {
+            LOG_FIREWALL("ARP REQUESTER", "processed %u retries for tick %lu on interface %u\n", retries,
+                         ticks_to_flush, arp_config.interface);
+        }
+
         sddf_timer_set_timeout(timer_config.driver_id, ARP_RETRY_TIMER_NS);
     }
+
+    // Process requests from all clients
+    process_requests();
 
     if (transmitted && net_require_signal_active(&tx_queue)) {
         transmitted = false;

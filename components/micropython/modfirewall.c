@@ -4,16 +4,22 @@
  */
 
 #include <stdint.h>
+#include <string.h>
 #include <os/sddf.h>
 #include <py/runtime.h>
 #include <sddf/network/util.h>
+#include <sddf/timer/client.h>
+#include <sddf/timer/config.h>
 #include <sddf/util/printf.h>
 #include <lions/firewall/config.h>
+#include <lions/firewall/dhcp.h>
 #include <lions/firewall/filter.h>
 #include <lions/firewall/ip.h>
 #include <lions/firewall/routing.h>
 
 #include "mpfirewallport.h"
+
+extern timer_client_config_t timer_config;
 
 /* Firewall internal errors */
 typedef enum {
@@ -30,7 +36,10 @@ typedef enum {
     OS_ERR_INVALID_RULE_NUM,  /* Invalid route number supplied to rule_get_nth */
     OS_ERR_OUT_OF_MEMORY,     /* Data structures full */
     OS_ERR_INTERNAL_ERROR,    /* Unknown internal error */
-    OS_ERR_UNSUPPORTED_ACTION /* Unsupported action for selected protocol */
+    OS_ERR_UNSUPPORTED_ACTION,/* Unsupported action for selected protocol */
+    OS_ERR_INVALID_INPUT,     /* Invalid input supplied by the UI server */
+    OS_ERR_NO_DHCP_SERVER,    /* Interface has no DHCP server */
+    OS_ERR_INVALID_LEASE_NUM  /* Invalid lease number supplied to dhcp_lease_get_nth */
 } fw_os_err_t;
 
 static const char *fw_os_err_str[] = {
@@ -47,7 +56,10 @@ static const char *fw_os_err_str[] = {
     "Rule number supplied is the default action rule index, or greater than the number of rules.",
     "Internal data structures are already at capacity.",
     "Unknown internal error.",
-    "Unsupported action for the protocol selected."
+    "Unsupported action for the protocol selected.",
+    "Input supplied does not match the format of the field.",
+    "Interface has no DHCP server.",
+    "Lease number supplied is negative or outside the lease pool."
 };
 
 /* Convert a routing error to OS error */
@@ -509,6 +521,100 @@ static mp_obj_t rule_get_nth(mp_obj_t interface_idx_in, mp_obj_t protocol_in, mp
 
 static MP_DEFINE_CONST_FUN_OBJ_3(rule_get_nth_obj, rule_get_nth);
 
+/* Validate before narrowing the Python integer to an interface index. */
+static const fw_webserver_interface_config_t *dhcp_interface(mp_obj_t interface_idx_in)
+{
+    mp_int_t interface_idx = mp_obj_get_int(interface_idx_in);
+    if (interface_idx < 0 || interface_idx >= fw_config.num_interfaces) {
+        raise_error(OS_ERR_INVALID_INTERFACE);
+        return NULL;
+    }
+
+    return &fw_config.interfaces[interface_idx];
+}
+
+/* Find the read-only lease table of an interface with a DHCP server. */
+static const fw_dhcp_lease_t *dhcp_lease_table(const fw_webserver_interface_config_t *interface)
+{
+    if (interface->lease_table.vaddr == NULL || interface->lease_pool_size == 0) {
+        raise_error(OS_ERR_NO_DHCP_SERVER);
+        return NULL;
+    }
+
+    return interface->lease_table.vaddr;
+}
+
+static mp_obj_t dhcp_enabled(mp_obj_t interface_idx_in)
+{
+    const fw_webserver_interface_config_t *interface = dhcp_interface(interface_idx_in);
+    return mp_obj_new_bool(interface->lease_table.vaddr != NULL && interface->lease_pool_size != 0);
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_1(dhcp_enabled_obj, dhcp_enabled);
+
+/* Count all reserved, bound and declined addresses, matching the status view. */
+static mp_obj_t dhcp_lease_count(mp_obj_t interface_idx_in)
+{
+    const fw_webserver_interface_config_t *interface = dhcp_interface(interface_idx_in);
+    const fw_dhcp_lease_t *leases = dhcp_lease_table(interface);
+    uint16_t count = 0;
+    for (uint16_t i = 0; i < interface->lease_pool_size; i++) {
+        if (leases[i].state != DHCP_LEASE_STATE_FREE) {
+            count++;
+        }
+    }
+
+    return mp_obj_new_int_from_uint(count);
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_1(dhcp_lease_count_obj, dhcp_lease_count);
+
+/* Return the nth non-free lease. The server can reclaim entries between the
+count and this call, so a missing entry returns None for the UI to skip. */
+static mp_obj_t dhcp_lease_get_nth(mp_obj_t interface_idx_in, mp_obj_t lease_idx_in)
+{
+    const fw_webserver_interface_config_t *interface = dhcp_interface(interface_idx_in);
+    const fw_dhcp_lease_t *leases = dhcp_lease_table(interface);
+    mp_int_t lease_idx = mp_obj_get_int(lease_idx_in);
+    if (lease_idx < 0 || lease_idx >= interface->lease_pool_size) {
+        raise_error(OS_ERR_INVALID_LEASE_NUM);
+        return mp_const_none;
+    }
+
+    uint16_t count = 0;
+    for (uint16_t i = 0; i < interface->lease_pool_size; i++) {
+        if (leases[i].state == DHCP_LEASE_STATE_FREE || count++ != lease_idx) {
+            continue;
+        }
+
+        fw_dhcp_lease_t lease = leases[i];
+        if (lease.state == DHCP_LEASE_STATE_FREE) {
+            return mp_const_none;
+        }
+
+        uint32_t ip = htonl(ntohl(interface->lease_pool_start) + i);
+        uint64_t now = sddf_timer_time_now(timer_config.driver_id);
+        uint64_t remaining_s = lease.expiry > now ? (lease.expiry - now) / NS_IN_S : 0;
+
+        mp_obj_t mac[MAC802_BYTES];
+        for (uint8_t j = 0; j < MAC802_BYTES; j++) {
+            mac[j] = mp_obj_new_int_from_uint(lease.mac_addr[j]);
+        }
+
+        mp_obj_t tuple[5];
+        tuple[0] = mp_obj_new_int_from_uint(ip);
+        tuple[1] = mp_obj_new_tuple(MAC802_BYTES, mac);
+        tuple[2] = mp_obj_new_str(lease.hostname, strnlen(lease.hostname, DHCP_HOSTNAME_MAX_LEN));
+        tuple[3] = mp_obj_new_int_from_uint(lease.state);
+        tuple[4] = mp_obj_new_int_from_ull(remaining_s);
+        return mp_obj_new_tuple(5, tuple);
+    }
+
+    return mp_const_none;
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_2(dhcp_lease_get_nth_obj, dhcp_lease_get_nth);
+
 static const mp_rom_map_elem_t lions_firewall_module_globals_table[] = {
     { MP_OBJ_NEW_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_lions_firewall) },
     { MP_ROM_QSTR(MP_QSTR_interface_ip_get), MP_ROM_PTR(&interface_get_ip_obj) },
@@ -527,6 +633,9 @@ static const mp_rom_map_elem_t lions_firewall_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_rule_count), MP_ROM_PTR(&rule_count_obj) },
     { MP_ROM_QSTR(MP_QSTR_filter_get_default_action), MP_ROM_PTR(&filter_get_default_action_obj) },
     { MP_ROM_QSTR(MP_QSTR_filter_set_default_action), MP_ROM_PTR(&filter_set_default_action_obj) },
+    { MP_ROM_QSTR(MP_QSTR_dhcp_enabled), MP_ROM_PTR(&dhcp_enabled_obj) },
+    { MP_ROM_QSTR(MP_QSTR_dhcp_lease_count), MP_ROM_PTR(&dhcp_lease_count_obj) },
+    { MP_ROM_QSTR(MP_QSTR_dhcp_lease_get_nth), MP_ROM_PTR(&dhcp_lease_get_nth_obj) },
 };
 
 static MP_DEFINE_CONST_DICT(lions_firewall_module_globals, lions_firewall_module_globals_table);

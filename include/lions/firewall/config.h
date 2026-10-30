@@ -22,8 +22,10 @@
 #define FW_MAX_FILTERS 61
 #define FW_MAX_INITIAL_FILTER_RULES 16
 #define FW_MAX_INITIAL_ROUTES 16
-#define FW_MAX_ARP_REQUESTER_CLIENTS 2
+#define FW_MAX_ARP_REQUESTER_CLIENTS 3
 #define FW_BRIDGE_MAX_PORTS 4
+#define FW_MAX_DOMAIN_NAME_LEN 63
+#define FW_DHCP_MAX_LEASES 256
 
 #define FW_FILTER_NUM_ACTIONS 4
 
@@ -73,6 +75,8 @@ typedef struct fw_net_virt_rx_config {
     field holds IPv4 protocol numbers. If ethtype == ARP, this field holds ARP
     opcodes */
     uint16_t active_client_subtypes[SDDF_NET_MAX_CLIENTS];
+    /* Transport destination port of traffic to be routed, in host byte order. Zero means any port. */
+    uint16_t active_client_ports[SDDF_NET_MAX_CLIENTS];
     fw_connection_resource_t free_clients[FW_MAX_FW_CLIENTS];
     uint8_t num_free_clients;
 } fw_net_virt_rx_config_t;
@@ -90,6 +94,7 @@ typedef struct fw_arp_requester_config {
     uint32_t ip;
     fw_arp_connection_t arp_clients[FW_MAX_ARP_REQUESTER_CLIENTS];
     uint8_t num_arp_clients;
+    uint8_t client_max_retries[FW_MAX_ARP_REQUESTER_CLIENTS];
     region_resource_t arp_cache;
     uint16_t arp_cache_capacity;
 } fw_arp_requester_config_t;
@@ -99,6 +104,23 @@ typedef struct fw_arp_responder_config {
     uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
 } fw_arp_responder_config_t;
+
+typedef struct fw_dhcp_server_config {
+    uint8_t interface;
+    uint8_t mac_addr[MAC802_BYTES];
+    uint32_t ip;
+    uint32_t pool_start;
+    uint16_t pool_size;
+    uint32_t netmask;
+    uint32_t router;
+    uint32_t dns;
+    uint32_t lease_time;
+    char domain[FW_MAX_DOMAIN_NAME_LEN + 1];
+    bool authoritative;
+    fw_arp_connection_t arp_queue;
+    region_resource_t lease_table;
+    uint16_t lease_table_capacity;
+} fw_dhcp_server_config_t;
 
 typedef struct fw_webserver_router_config {
     uint8_t routing_ch;
@@ -177,6 +199,10 @@ typedef struct fw_webserver_interface_config {
     uint8_t num_filters;
     region_resource_t data;
     fw_connection_resource_t rx_free;
+    region_resource_t lease_table;
+    uint16_t lease_table_capacity;
+    uint32_t lease_pool_start;
+    uint16_t lease_pool_size;
 } fw_webserver_interface_config_t;
 
 typedef struct fw_webserver_config {

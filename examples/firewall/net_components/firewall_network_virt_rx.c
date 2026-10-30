@@ -4,6 +4,7 @@
  */
 
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <os/sddf.h>
 #include <sddf/network/constants.h>
@@ -16,6 +17,7 @@
 #include <lions/firewall/config.h>
 #include <lions/firewall/ethernet.h>
 #include <lions/firewall/ip.h>
+#include <lions/firewall/udp.h>
 #include <lions/firewall/queue.h>
 
 __attribute__((__section__(".net_virt_rx_config"))) net_virt_rx_config_t config;
@@ -31,27 +33,75 @@ static bool notify_drv;
 
 /* Returns the net client ID of the matching filter if the IP protocol number is
 found. ARP requests and responses are handled as a special case. */
-static int get_protocol_match(uintptr_t pkt)
+static int get_protocol_match(uintptr_t pkt, uint16_t len)
 {
-    uint16_t ethtype = htons(((eth_hdr_t *)pkt)->ethtype);
+    if (len < ETH_HDR_LEN) {
+        return -1;
+    }
+
+    const eth_hdr_t *eth_hdr = (const eth_hdr_t *)pkt;
+    uint16_t ethtype = ntohs(eth_hdr->ethtype);
+    uint16_t subtype;
+
+    const ipv4_hdr_t *ip_hdr = NULL;
+    uint16_t ip_hdr_len = 0;
+    uint16_t ip_len = 0;
+
+    if (ethtype == ETH_TYPE_ARP) {
+        if (len < ARP_PKT_OFFSET + offsetof(arp_pkt_t, padding)) {
+            return -1;
+        }
+
+        const arp_pkt_t *arp = (const arp_pkt_t *)(pkt + ARP_PKT_OFFSET);
+        subtype = ntohs(arp->opcode);
+    } else if (ethtype == ETH_TYPE_IP) {
+        if (len < IPV4_HDR_OFFSET + IPV4_HDR_LEN_MIN) {
+            return -1;
+        }
+
+        ip_hdr = (const ipv4_hdr_t *)(pkt + IPV4_HDR_OFFSET);
+        ip_hdr_len = ip_hdr->ihl * 4;
+        ip_len = ntohs(ip_hdr->tot_len);
+
+        if (ip_hdr->version != 4 || ip_hdr_len < IPV4_HDR_LEN_MIN || ip_len < ip_hdr_len
+            || ip_len > len - IPV4_HDR_OFFSET) {
+            return -1;
+        }
+
+        subtype = ip_hdr->protocol;
+    } else {
+        return -1;
+    }
+
     for (uint8_t client = 0; client < config.num_clients; client++) {
-        /* First check for ethtype match */
-        if (fw_config.active_client_ethtypes[client] != ethtype) {
+        if (fw_config.active_client_ethtypes[client] != ethtype
+            || fw_config.active_client_subtypes[client] != subtype) {
             continue;
         }
 
-        if (ethtype == ETH_TYPE_ARP) {
-            /* If ARP traffic, check for opcode match */
-            arp_pkt_t *arp = (arp_pkt_t *)(pkt + ARP_PKT_OFFSET);
-            if (fw_config.active_client_subtypes[client] == htons(arp->opcode)) {
-                return client;
-            }
-        } else if (ethtype == ETH_TYPE_IP) {
-            /* If IPv4 traffic, check for IPv4 protocol match */
-            ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(pkt + IPV4_HDR_OFFSET);
-            if (fw_config.active_client_subtypes[client] == ip_hdr->protocol) {
-                return client;
-            }
+        uint16_t port = fw_config.active_client_ports[client];
+        if (port == 0) {
+            return client;
+        }
+
+        // Port filtering is on, so ensure we are only dealing with TCP or UDP traffic
+        if (ip_hdr == NULL || (subtype != IPV4_PROTO_TCP && subtype != IPV4_PROTO_UDP)) {
+            continue;
+        }
+
+        if (ip_hdr->frag_offset1 != 0 || ip_hdr->frag_offset2 != 0) {
+            // The firewall does not currently handle fragmented packets
+            continue;
+        }
+
+        // Both protocols have space for two 16-bit port fields
+        if (ip_len - ip_hdr_len < 4) {
+            return -1;
+        }
+        // Both protocols conveniently have the source and destination ports in the same location
+        const udp_hdr_t *udp_hdr = (const udp_hdr_t *)(pkt + IPV4_HDR_OFFSET + ip_hdr_len);
+        if (ntohs(udp_hdr->dst_port) == port) {
+            return client;
         }
     }
 
@@ -86,7 +136,7 @@ static void rx_return(void)
             //
             // [1]: https://developer.arm.com/documentation/ddi0595/2021-06/AArch64-Instructions/DC-IVAC--Data-or-unified-Cache-line-Invalidate-by-VA-to-PoC
             cache_clean_and_invalidate(buffer_vaddr, buffer_vaddr + buffer.len);
-            int client = get_protocol_match(buffer_vaddr);
+            int client = get_protocol_match(buffer_vaddr, buffer.len);
             if (client >= 0) {
                 err = net_enqueue_active(&rx_queue_clients[client], buffer);
                 assert(!err);
