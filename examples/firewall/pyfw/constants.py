@@ -109,6 +109,11 @@ interfaces = [
         mac=(0x00, 0x01, 0xC0, 0x39, 0xD5, 0x10),
         ip="192.168.1.1",
         subnet_bits=24,
+        include_dhcp_server=True,
+        dhcp_pool_start="192.168.1.100",
+        dhcp_pool_size=100,
+        include_dns_server=True,
+        dns_upstream="1.1.1.1",
     ),
     NetworkInterface(
         index=2,
@@ -265,6 +270,13 @@ dhcp_lease_buffer = FirewallDataStructure(
 dhcp_lease_region = FirewallMemoryRegions(data_structures=[dhcp_lease_buffer])
 
 # --------------------------------------------- #
+# One publication slot per DHCP/DNS pair
+dns_update_buffer = FirewallDataStructure(
+    elf_name="dns_server.elf", c_name="fw_dns_update",
+)
+dns_update_region = FirewallMemoryRegions(data_structures=[dns_update_buffer])
+
+# --------------------------------------------- #
 # Router packet waiting linked list node pool
 arp_packet_queue_buffer = FirewallDataStructure(
     elf_name="routing.elf",
@@ -340,6 +352,9 @@ arp_eth_opcode_response = 2
 
 # TCP/UDP port numbers
 dhcp_server_port = 67
+dns_server_port = 53
+# Port used for forwarding DNS requests - TODO make this port randomly assigned at runtime for security
+dns_forward_port_base = 53000
 
 maxPortNum = 65535
 

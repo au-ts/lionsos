@@ -25,6 +25,8 @@
 #define FW_MAX_ARP_REQUESTER_CLIENTS 3
 #define FW_BRIDGE_MAX_PORTS 4
 #define FW_MAX_DOMAIN_NAME_LEN 63
+#define FW_MAX_NET_MATCH_RULES 16
+#define FW_DNS_MAX_RECORDS 256
 #define FW_DHCP_MAX_LEASES 256
 
 #define FW_FILTER_NUM_ACTIONS 4
@@ -67,16 +69,25 @@ typedef struct fw_net_virt_tx_config {
     uint8_t num_free_clients;
 } fw_net_virt_tx_config_t;
 
-typedef struct fw_net_virt_rx_config {
-    uint8_t interface;
+typedef struct fw_net_match_rule {
+    uint8_t client;
     /* Eth-type of traffic to be routed to each client */
-    uint16_t active_client_ethtypes[SDDF_NET_MAX_CLIENTS];
+    uint16_t ethtype;
     /* Sub-type of traffic to be routed to each client. If ethtype == IPv4, this
     field holds IPv4 protocol numbers. If ethtype == ARP, this field holds ARP
     opcodes */
-    uint16_t active_client_subtypes[SDDF_NET_MAX_CLIENTS];
-    /* Transport destination port of traffic to be routed, in host byte order. Zero means any port. */
-    uint16_t active_client_ports[SDDF_NET_MAX_CLIENTS];
+    uint16_t subtype;
+    /* TCP/UDP destination port in host byte order. Zero matches any port. */
+    uint16_t port;
+    /* IPv4 destination address in wire byte order. Zero matches any address. */
+    uint32_t dst_ip;
+} fw_net_match_rule_t;
+
+typedef struct fw_net_virt_rx_config {
+    uint8_t interface;
+    /* Rules are evaluated in order. One client may have several rules. */
+    fw_net_match_rule_t active_rules[FW_MAX_NET_MATCH_RULES];
+    uint8_t num_active_rules;
     fw_connection_resource_t free_clients[FW_MAX_FW_CLIENTS];
     uint8_t num_free_clients;
 } fw_net_virt_rx_config_t;
@@ -117,10 +128,30 @@ typedef struct fw_dhcp_server_config {
     uint32_t lease_time;
     char domain[FW_MAX_DOMAIN_NAME_LEN + 1];
     bool authoritative;
+    bool dns_enabled;
+    uint8_t dns_ch;
+    /* This region is only mapped in when DNS server is enabled */
+    region_resource_t dns_update;
     fw_arp_connection_t arp_queue;
     region_resource_t lease_table;
     uint16_t lease_table_capacity;
 } fw_dhcp_server_config_t;
+
+typedef struct fw_dns_server_config {
+    uint8_t interface;
+    uint8_t num_interfaces;
+    uint8_t mac_addr[MAC802_BYTES];
+    uint32_t ip;
+    uint32_t upstream;
+    uint16_t forward_port;
+    char domain[FW_MAX_DOMAIN_NAME_LEN + 1];
+    uint32_t lease_pool_start;
+    uint16_t lease_pool_size;
+    uint8_t dhcp_ch;
+    /* Read-only view of the paired DHCP server's published leases */
+    region_resource_t dhcp_update;
+    fw_connection_resource_t router;
+} fw_dns_server_config_t;
 
 typedef struct fw_webserver_router_config {
     uint8_t routing_ch;
@@ -141,6 +172,7 @@ typedef struct fw_router_interface {
     uint16_t arp_cache_capacity;
     fw_connection_resource_t filters[FW_MAX_FILTERS];
     uint8_t num_filters;
+    fw_connection_resource_t dns_server;
     region_resource_t packet_queue;
     uint16_t packet_queue_capacity;
 } fw_router_interface_t;

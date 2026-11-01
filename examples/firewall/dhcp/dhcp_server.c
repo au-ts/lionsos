@@ -18,6 +18,7 @@
 #include <lions/firewall/arp.h>
 #include <lions/firewall/common.h>
 #include <lions/firewall/dhcp.h>
+#include <lions/firewall/dns.h>
 #include <lions/firewall/hostname.h>
 #include <lions/firewall/ip.h>
 #include <lions/firewall/queue.h>
@@ -114,6 +115,7 @@ typedef struct dhcp_reply {
     uint32_t lease_time;
     bool has_fqdn;
     uint8_t fqdn_flags;
+    bool update_dns;
     const char *hostname;
 } dhcp_reply_t;
 
@@ -341,6 +343,10 @@ static void decode_hostname(const uint8_t *name, size_t len, bool wire, char hos
 static bool hostname_in_use(uint16_t lease_idx, const char *hostname, uint64_t now)
 {
     size_t len = strlen(hostname);
+    if (dhcp_config.dns_enabled
+        && fw_ascii_equal(hostname, len, FW_DNS_SERVER_HOSTNAME, sizeof(FW_DNS_SERVER_HOSTNAME) - 1)) {
+        return true;
+    }
     for (uint16_t i = 0; i < dhcp_config.pool_size; i++) {
         if (i != lease_idx && lease_is_live(&lease_entries[i], now)
             && fw_ascii_equal(lease_entries[i].hostname, strlen(lease_entries[i].hostname), hostname, len)) {
@@ -392,10 +398,32 @@ static void lease_update_hostname(uint16_t idx, const char *hostname, uint64_t n
     }
 }
 
+static void dns_update(fw_dns_update_type_t type, uint16_t idx)
+{
+    if (!dhcp_config.dns_enabled) {
+        return;
+    }
+
+    if (type == FW_DNS_UPDATE_UPSERT) {
+        const fw_dhcp_lease_t *lease = &lease_entries[idx];
+        fw_dns_update_t *update = dhcp_config.dns_update.vaddr;
+        update->expiry = lease->expiry;
+        update->hostname_len = strlen(lease->hostname);
+        memcpy(update->hostname, lease->hostname, update->hostname_len + 1);
+    }
+
+    microkit_mr_set(0, idx);
+    microkit_ppcall(dhcp_config.dns_ch, microkit_msginfo_new(type, 1));
+    assert(microkit_mr_get(0) == FW_DNS_UPDATE_ERR_OKAY);
+}
+
 static void lease_free(uint16_t idx)
 {
     assert(idx < dhcp_config.pool_size);
 
+    if (lease_entries[idx].state == DHCP_LEASE_STATE_BOUND) {
+        dns_update(FW_DNS_UPDATE_DELETE, idx);
+    }
     pending_offers[idx].pending = false;
     lease_set_state(idx, DHCP_LEASE_STATE_FREE);
     memset(&lease_entries[idx], 0, sizeof(lease_entries[idx]));
@@ -714,6 +742,8 @@ static dhcp_action_t dhcp_handle_request(const dhcp_message_t *message, uint64_t
 
     if (result == DHCP_ACTION_ACK) {
         lease_update_hostname(*lease_idx, options->hostname, now);
+        dns_update(lease_entries[*lease_idx].hostname[0] != '\0' ? FW_DNS_UPDATE_UPSERT : FW_DNS_UPDATE_DELETE,
+                   *lease_idx);
     }
     return result;
 }
@@ -799,6 +829,7 @@ static void dhcp_reply_from_message(dhcp_action_t action, const dhcp_message_t *
             reply->yiaddr = lease_ip(lease_idx);
             reply->lease_time = reply_lease_time(lease_idx, now);
             reply->hostname = lease->hostname;
+            reply->update_dns = dhcp_config.dns_enabled;
         }
     }
 }
@@ -813,8 +844,13 @@ static void dhcp_option_put_fqdn(dhcp_option_writer_t *writer, const dhcp_reply_
     if (next == NULL) {
         return;
     }
-    *next++ = (reply->fqdn_flags & DHCP_FQDN_FLAG_E) | DHCP_FQDN_FLAG_N
-            | ((reply->fqdn_flags & DHCP_FQDN_FLAG_S) ? DHCP_FQDN_FLAG_O : 0);
+    // Respect original wire (E) setting, set S if DNS server updating or N otherwise
+    uint8_t flags = (reply->fqdn_flags & DHCP_FQDN_FLAG_E) | (reply->update_dns ? DHCP_FQDN_FLAG_S : DHCP_FQDN_FLAG_N);
+    // If we changed the client's S(erver) setting, we must also set O to mark override
+    if ((flags ^ reply->fqdn_flags) & DHCP_FQDN_FLAG_S) {
+        flags |= DHCP_FQDN_FLAG_O;
+    }
+    *next++ = flags;
     *next++ = 255;
     *next++ = 255;
     if (wire) {
@@ -998,6 +1034,7 @@ static void process_pending_offers(uint64_t now)
             .lease_time = duration,
             .has_fqdn = offer->has_fqdn,
             .fqdn_flags = offer->fqdn_flags,
+            .update_dns = dhcp_config.dns_enabled,
             .hostname = lease->hostname,
         };
         memcpy(reply.chaddr, offer->chaddr, sizeof(reply.chaddr));

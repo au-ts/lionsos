@@ -40,6 +40,7 @@ FIREWALL_ICMP := $(FIREWALL_SRC_DIR)/icmp
 FIREWALL_ROUTING := $(FIREWALL_SRC_DIR)/routing
 FIREWALL_ARP := $(FIREWALL_SRC_DIR)/arp
 FIREWALL_DHCP := $(FIREWALL_SRC_DIR)/dhcp
+FIREWALL_DNS := $(FIREWALL_SRC_DIR)/dns
 
 METAPROGRAM := $(FIREWALL_SRC_DIR)/meta.py
 
@@ -55,18 +56,19 @@ FIREWALL_CONFIG_HEADERS := \
 	$(LIONSOS)/include/lions/firewall/common.h \
 	$(LIONSOS)/include/lions/firewall/filter.h \
 	$(LIONSOS)/include/lions/firewall/routing.h \
+	$(LIONSOS)/include/lions/firewall/dns.h \
 	$(LIONSOS)/include/lions/firewall/config.h
 
 PYFW_CLASS_FILES := $(wildcard $(FIREWALL_SRC_DIR)/pyfw/*)
 
 IMAGES += arp_requester.elf arp_responder.elf routing.elf micropython.elf \
-		  dhcp_server.elf \
+		  dhcp_server.elf dns_server.elf \
 		  firewall_bridge.elf firewall_network_virt_rx.elf firewall_network_virt_tx.elf \
 		  timer_driver.elf serial_driver.elf serial_virt_tx.elf \
 		  icmp_filter.elf udp_filter.elf tcp_filter.elf icmp_module.elf \
 		  eth_driver0.elf eth_driver1.elf
 
-DEPS := $(IMAGES:.elf=.d) dhcp_protocol.d
+DEPS := $(IMAGES:.elf=.d) dhcp_protocol.d dns_protocol.d dns_local.d
 
 SYSTEM_FILE := firewall.system
 
@@ -84,9 +86,9 @@ include $(LIONSOS)/lib/libc/libc.mk
 LDFLAGS := -L$(BOARD_DIR)/lib -L$(LIONS_LIBC)/lib
 LIBS := -lmicrokit -Tmicrokit.ld -lc libsddf_util_debug.a
 
-$(ETH_DRIV) $(IMAGES): $(LIONS_LIBC)/lib/libc.a libsddf_util_debug.a
+$(ETH_DRIV0) $(ETH_DRIV1) $(IMAGES): $(LIONS_LIBC)/lib/libc.a libsddf_util_debug.a
 
-vpath %.c $(SDDF) $(FIREWALL_SRC_DIR) $(FIREWALL_NET_COMPONENTS) $(FIREWALL_FILTERS) $(FIREWALL_ICMP) $(FIREWALL_ROUTING) $(FIREWALL_ARP) $(FIREWALL_DHCP)
+vpath %.c $(SDDF) $(FIREWALL_SRC_DIR) $(FIREWALL_NET_COMPONENTS) $(FIREWALL_FILTERS) $(FIREWALL_ICMP) $(FIREWALL_ROUTING) $(FIREWALL_ARP) $(FIREWALL_DHCP) $(FIREWALL_DNS)
 
 MICROPYTHON_LIBMATH := $(LIBMATH)
 MICROPYTHON_EXEC_MODULE := ui_server.py
@@ -126,6 +128,9 @@ arp_responder.elf: arp_responder.o libsddf_util.a
 dhcp_server.elf: dhcp_server.o dhcp_protocol.o
 	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
 
+dns_server.elf: dns_server.o dns_protocol.o dns_local.o
+	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
+
 routing.elf: routing.o packet_queue.o routing_table.o libsddf_util.a
 	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
 
@@ -154,7 +159,7 @@ $(PYFW_GENERATED_CONFIG): $(SDFGEN_HELPER) $(FIREWALL_CONFIG_HEADERS)
 		--configs "$(FIREWALL_CONFIG_HEADERS)" \
 		--output $@
 
-$(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB) $(CHECK_FLAGS_BOARD_MD5) $(PYFW_GENERATED_CONFIG) $(PYFW_CLASS_FILES)
+$(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB) $(CHECK_FLAGS_BOARD_HASH) $(PYFW_GENERATED_CONFIG) $(PYFW_CLASS_FILES)
 	PYTHONPATH=$(BUILD_DIR):$(FIREWALL_SRC_DIR):${SDDF}/tools/meta:$$PYTHONPATH $(PYTHON) $(METAPROGRAM) \
 		--sddf $(SDDF) --board $(MICROKIT_BOARD) \
 		--dtb $(DTB) --output . --sdf $(SYSTEM_FILE) \

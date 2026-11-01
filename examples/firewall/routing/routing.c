@@ -34,6 +34,7 @@ serial_queue_handle_t serial_tx_queue_handle;
 /* DMA buffer data structures */
 fw_queue_t fw_filters[FW_MAX_INTERFACES][FW_MAX_FILTERS];   /* Filter queues to
                                                              * receive packets */
+fw_queue_t dns_servers[FW_MAX_INTERFACES];                  /* Locally originated DNS queries */
 fw_queue_t rx_free[FW_MAX_INTERFACES];                      /* Queues to return free rx buffers */
 fw_queue_t tx_active[FW_MAX_INTERFACES];                    /* Queues to transmit packets out interfaces */
 fw_queue_t webserver;                                       /* Queue to route to webserver */
@@ -56,7 +57,7 @@ static bool tx_webserver;                   /* Packet has been transmitted to th
 static bool returned[FW_MAX_INTERFACES];    /* Buffer has been returned to the rx virtualiser */
 static bool notify_arp[FW_MAX_INTERFACES];  /* Arp request has been enqueued */
 static bool notify_icmp;                    /* Request has been enqueued to ICMP module */
-static bool ping_response_enabled[FW_MAX_INTERFACES] = { true , true }; /* Whether to reply to ICMP echo requests */
+static bool ping_response_enabled[FW_MAX_INTERFACES] = { true, true }; /* Whether to reply to ICMP echo requests */
 
 /* Masks for checking whether it is a broadcast address or not */
 #define MULTICAST_IP_MASK 0xf0000000
@@ -89,9 +90,11 @@ static void transmit_packet(fw_buff_desc_t buffer, uint8_t *mac_addr, uint8_t ou
     memcpy(&eth_hdr->ethsrc_addr, router_config.interfaces[out_interface].mac_addr, MAC802_BYTES);
 
     /* Transmit packet out the NIC */
-    LOG_FIREWALL("ROUTING", "sending packet received on interface %u out of interface %u for ip %s with buffer "
-                    "number %lu\n", buffer.interface, out_interface, ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0),
-                    buffer.offset / NET_BUFFER_SIZE);
+    LOG_FIREWALL("ROUTING",
+                 "sending packet received on interface %u out of interface %u for ip %s with buffer "
+                 "number %lu\n",
+                 buffer.interface, out_interface, ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0),
+                 buffer.offset / NET_BUFFER_SIZE);
 
     /* Checksum needs to be re-calculated as header has been modified */
     ip_hdr->check = 0;
@@ -156,10 +159,13 @@ static void process_arp_waiting(uint8_t out_interface)
 static void route(void)
 {
     for (uint8_t interface = 0; interface < router_config.num_interfaces; interface++) {
-        for (uint8_t filter = 0; filter < router_config.interfaces[interface].num_filters; filter++) {
-            while (!fw_queue_empty(&fw_filters[interface][filter])) {
+        fw_router_interface_t *iface = &router_config.interfaces[interface];
+        uint8_t num_sources = iface->num_filters + (iface->dns_server.capacity != 0);
+        for (uint8_t source = 0; source < num_sources; source++) {
+            fw_queue_t *queue = source < iface->num_filters ? &fw_filters[interface][source] : &dns_servers[interface];
+            while (!fw_queue_empty(queue)) {
                 net_buff_desc_t buffer;
-                int err = fw_dequeue(&fw_filters[interface][filter], &buffer);
+                int err = fw_dequeue(queue, &buffer);
                 assert(!err);
 
                 fw_buff_desc_t fw_buffer = { .offset = buffer.io_or_offset, .len = buffer.len, .interface = interface };
@@ -167,9 +173,8 @@ static void route(void)
                 eth_hdr_t *eth_hdr = (eth_hdr_t *)pkt_vaddr;
                 ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(pkt_vaddr + IPV4_HDR_OFFSET);
 
-                LOG_FIREWALL("ROUTING", "received packet on interface %u for ip %s with buffer number %lu\n",
-                             interface, ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0),
-                             buffer.io_or_offset / NET_BUFFER_SIZE);
+                LOG_FIREWALL("ROUTING", "received packet on interface %u for ip %s with buffer number %lu\n", interface,
+                             ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0), buffer.io_or_offset / NET_BUFFER_SIZE);
                 /*
                  * Broadcast traffic should not be transmitted across subnets or
                  * retransmitted, thus it is explicitly dropped. Multicast traffic
@@ -234,8 +239,10 @@ static void route(void)
 
                 if (next_hop == FW_ROUTING_NONEXTHOP || next_hop == router_config.interfaces[out_interface].ip) {
                     /* No route or destined for the firewall but received on the wrong interface, drop packet  */
-                    LOG_FIREWALL("ROUTING", "found no route for ip %s or received on the wrong interface, "
-                                 "dropping packet\n", ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0));
+                    LOG_FIREWALL("ROUTING",
+                                 "found no route for ip %s or received on the wrong interface, "
+                                 "dropping packet\n",
+                                 ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0));
                     fw_buff_desc_t fw_buffer = { .offset = buffer.io_or_offset,
                                                  .len = buffer.len,
                                                  .interface = interface };
@@ -253,8 +260,10 @@ static void route(void)
                     returned[interface] = true;
                     continue;
                 } else {
-                    LOG_FIREWALL("ROUTING", "converted ip %s to next hop ip %s arrived on interface %u, exiting on out "
-                                 "interface %u\n", ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0),
+                    LOG_FIREWALL("ROUTING",
+                                 "converted ip %s to next hop ip %s arrived on interface %u, exiting on out "
+                                 "interface %u\n",
+                                 ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0),
                                  ipaddr_to_string(next_hop, ip_addr_buf1), interface, out_interface);
                 }
 
@@ -323,6 +332,12 @@ void init(void)
                           iface->filters[f].capacity);
         }
 
+        /* Maybe set up DNS server queue */
+        if (iface->dns_server.capacity != 0) {
+            fw_queue_init(&dns_servers[interface], iface->dns_server.queue.vaddr, sizeof(net_buff_desc_t),
+                          iface->dns_server.capacity);
+        }
+
         /* Set up virt rx firewall queue */
         fw_queue_init(&rx_free[interface], iface->rx_free.queue.vaddr, sizeof(net_buff_desc_t),
                       iface->rx_free.capacity);
@@ -380,9 +395,8 @@ microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
 
         fw_routing_err_t err = fw_routing_table_add_route(routing_table, interface, ip, subnet, next_hop);
 
-        LOG_FIREWALL("ROUTING", "add route. (ip %s, mask %u, next hop %s): %s\n",
-                     ipaddr_to_string(ip, ip_addr_buf0), subnet, ipaddr_to_string(next_hop, ip_addr_buf1),
-                     fw_routing_err_str[err]);
+        LOG_FIREWALL("ROUTING", "add route. (ip %s, mask %u, next hop %s): %s\n", ipaddr_to_string(ip, ip_addr_buf0),
+                     subnet, ipaddr_to_string(next_hop, ip_addr_buf1), fw_routing_err_str[err]);
         microkit_mr_set(ROUTER_RET_ERR, err);
         return microkit_msginfo_new(0, 1);
     }

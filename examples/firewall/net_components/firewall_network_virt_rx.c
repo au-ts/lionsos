@@ -31,8 +31,9 @@ fw_queue_t fw_free_clients[FW_MAX_FW_CLIENTS];
 /* Boolean to indicate whether a packet has been enqueued into the driver's free queue during notification handling */
 static bool notify_drv;
 
-/* Returns the net client ID of the matching filter if the IP protocol number is
-found. ARP requests and responses are handled as a special case. */
+/* Returns the net client ID of the first matching rule. ARP uses the opcode as its
+ * subtype, IPv4 uses the protocol and optional destination address and port.
+ */
 static int get_protocol_match(uintptr_t pkt, uint16_t len)
 {
     if (len < ETH_HDR_LEN) {
@@ -73,15 +74,20 @@ static int get_protocol_match(uintptr_t pkt, uint16_t len)
         return -1;
     }
 
-    for (uint8_t client = 0; client < config.num_clients; client++) {
-        if (fw_config.active_client_ethtypes[client] != ethtype
-            || fw_config.active_client_subtypes[client] != subtype) {
+    for (uint8_t i = 0; i < fw_config.num_active_rules; i++) {
+        const fw_net_match_rule_t *rule = &fw_config.active_rules[i];
+        if (rule->ethtype != ethtype || rule->subtype != subtype) {
             continue;
         }
 
-        uint16_t port = fw_config.active_client_ports[client];
+        // If IP filtering is on, ensure packet is IPv4 and has the correct destination address
+        if (rule->dst_ip != 0 && (ip_hdr == NULL || ip_hdr->dst_ip != rule->dst_ip)) {
+            continue;
+        }
+
+        uint16_t port = rule->port;
         if (port == 0) {
-            return client;
+            return rule->client;
         }
 
         // Port filtering is on, so ensure we are only dealing with TCP or UDP traffic
@@ -89,7 +95,7 @@ static int get_protocol_match(uintptr_t pkt, uint16_t len)
             continue;
         }
 
-        if (ip_hdr->frag_offset1 != 0 || ip_hdr->frag_offset2 != 0) {
+        if (ip_hdr->more_frag || ip_hdr->frag_offset1 != 0 || ip_hdr->frag_offset2 != 0) {
             // The firewall does not currently handle fragmented packets
             continue;
         }
@@ -101,7 +107,7 @@ static int get_protocol_match(uintptr_t pkt, uint16_t len)
         // Both protocols conveniently have the source and destination ports in the same location
         const udp_hdr_t *udp_hdr = (const udp_hdr_t *)(pkt + IPV4_HDR_OFFSET + ip_hdr_len);
         if (ntohs(udp_hdr->dst_port) == port) {
-            return client;
+            return rule->client;
         }
     }
 

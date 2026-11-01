@@ -16,8 +16,11 @@ from config_structs import (
     DeviceRegionResource,
     FwConnectionResource,
     FwDataConnectionResource,
+    FwMaxNetMatchRules,
+    FwNetMatchRule,
     FwNetVirtRxConfig,
     FwNetVirtTxConfig,
+    SddfNetMaxClients,
 )
 
 SDF_Channel = SystemDescription.Channel
@@ -37,14 +40,13 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
 
         # Store the network interface so sDDF net clients can be added
         self._sddf_net: TrackedNet = sddf_net
+        self._active_net_clients: dict[str, tuple[int, bool]] = {}
 
         # Initialise Rx virtualiser config class
         FwNetVirtRxConfig.__init__(
             self,
             interface=net_interface.index,
-            active_client_ethtypes=[],
-            active_client_subtypes=[],
-            active_client_ports=[],
+            active_rules=[],
             free_clients=[],
         )
 
@@ -55,42 +57,54 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
         subtype: int,
         port: int = 0,
         tx: bool = False,
+        dst_ip: int = 0,
     ) -> None:
-
-        # Add sDDF net client
-        self._sddf_net.add_client_with_copier(client.pd, tx = tx)
-
-        # Ensure traffic type is unique
-        assert self.active_client_ethtypes is not None
-        assert self.active_client_subtypes is not None
-        assert self.active_client_ports is not None
-
+        assert self.active_rules is not None
+        assert len(self.active_rules) < FwMaxNetMatchRules
         assert 0 <= port <= 0xFFFF
-
-        # Only allow non-zero port for TCP/UDP traffic
+        assert 0 <= dst_ip <= 0xFFFFFFFF
+        assert dst_ip == 0 or ethtype == eththype_ip
         assert port == 0 or (
             ethtype == eththype_ip and subtype in (ipv4_proto_tcp, ipv4_proto_udp)
         )
 
-        for cli in range(len(self.active_client_ethtypes)):
-            # assert self.active_client_ethtypes[cli] != ethtype or self.active_client_subtypes[cli] != subtype
-            same_traffic = (
-                self.active_client_ethtypes[cli] == ethtype
-                and self.active_client_subtypes[cli] == subtype
-            )
+        for rule in self.active_rules:
+            if rule.ethtype != ethtype or rule.subtype != subtype:
+                continue
 
-            # Must be different ethtype+subtype, or not overlapping ports
-            assert not same_traffic or self.active_client_ports[cli] != port
+            same_port = rule.port == port
+            same_ip = rule.dst_ip == dst_ip
 
-            # If same ethtype+subtype, then we can't have the same port
-            # We also can't have a wildcard first, or that would hide this rule
-            assert not (
-                same_traffic and self.active_client_ports[cli] == 0 and port != 0
+            ports_overlap = same_port or rule.port == 0 or port == 0
+            ips_overlap = same_ip or rule.dst_ip == 0 or dst_ip == 0
+
+            if not ports_overlap or not ips_overlap:
+                continue
+
+            assert not (same_port and same_ip), "Duplicate receive rule"
+
+            # A broader rule is allowed (should cover entire last rule and more)
+            assert (port == 0 or same_port) and (dst_ip == 0 or same_ip)
+
+        existing = self._active_net_clients.get(client.name)
+        if existing is None:
+            client_idx = len(self._active_net_clients)
+            assert client_idx < SddfNetMaxClients
+            self._sddf_net.add_client_with_copier(client.pd, tx=tx)
+            self._active_net_clients[client.name] = (client_idx, tx)
+        else:
+            client_idx, existing_tx = existing
+            assert not tx or existing_tx
+
+        self.active_rules.append(
+            FwNetMatchRule(
+                client=client_idx,
+                ethtype=ethtype,
+                subtype=subtype,
+                port=port,
+                dst_ip=dst_ip,
             )
-        # Set what traffic gets forwarded to the client
-        self.active_client_ethtypes.append(ethtype)
-        self.active_client_subtypes.append(subtype)
-        self.active_client_ports.append(port)
+        )
 
     def add_free_fw_client(self, client: Component) -> FwConnectionResource:
         # Create return queue for DMA buffers
@@ -117,13 +131,11 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
         )
 
     def finalise_config(self) -> None:
-        assert self.active_client_ethtypes is not None
-        assert self.active_client_subtypes is not None
-        assert self.active_client_ports is not None
-        assert (
-            len(self.active_client_ethtypes)
-            == len(self.active_client_subtypes)
-            == len(self.active_client_ports)
+        assert self.active_rules is not None
+        assert 0 < len(self.active_rules) <= FwMaxNetMatchRules
+        assert all(
+            0 <= rule.client < len(self._active_net_clients)
+            for rule in self.active_rules
         )
 
 

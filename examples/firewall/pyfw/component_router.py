@@ -22,6 +22,7 @@ from config_structs import (
     FwRouterInterface,
     FwRoutingEntry,
     FwWebserverRouterConfig,
+    RegionResource,
 )
 
 SDF_Channel = SystemDescription.Channel
@@ -68,6 +69,9 @@ class Router(Component, FwRouterConfig):
                     arp_cache=None,
                     arp_cache_capacity=arp_cache_buffer.capacity,
                     filters=[],
+                    dns_server=FwConnectionResource(
+                        queue=RegionResource(vaddr=0, size=0), capacity=0, ch=0,
+                    ),
                     packet_queue=packet_waiting_mr.map(self.pd, "rw"),
                     packet_queue_capacity=arp_packet_queue_buffer.capacity,
                 )

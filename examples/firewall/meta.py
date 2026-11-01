@@ -19,6 +19,7 @@ from pyfw.specs import TrackedNet, FirewallMemoryRegion, NetworkDevice, render_s
 from pyfw.component_arp import ArpRequester, ArpResponder
 from pyfw.component_bridge import Bridge
 from pyfw.component_dhcp import DhcpServer
+from pyfw.component_dns import DnsServer
 from pyfw.component_filter import Filter
 from pyfw.component_icmp import IcmpModule
 from pyfw.component_net_virt import NetVirtRx, NetVirtTx
@@ -37,6 +38,7 @@ from pyfw.constants import (
     eththype_ip,
     ipv4_proto_udp,
     dhcp_server_port,
+    dns_server_port,
     dhcp_arp_probe_retries,
 )
 from pyfw.component_fw_interface import FirewallInterface
@@ -73,6 +75,8 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
         iface.bridge = Bridge(iface, iface.priorities.bridge)
         if iface.include_dhcp_server:
             iface.dhcp_server = DhcpServer(iface, iface.priorities.dhcp_server)
+        if iface.include_dns_server:
+            iface.dns_server = DnsServer(iface, iface.priorities.dns_server)
 
         iface.filters = {
             protocol:
@@ -200,6 +204,7 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
             )
 
     embed_dhcp_configs(obj_copy)
+    embed_dns_configs(obj_copy)
 
     # Serialize firewall configs- this implicitly finalises all configs
     serialize_all_fw_configs(router, webserver, icmp_module, obj_copy)
@@ -241,6 +246,9 @@ def register_pds(
         if iface.include_dhcp_server:
             copy_elf("dhcp_server", "dhcp_server", iface.index)
             BuildConstants.sdf().add_pd(iface.dhcp_server.pd)
+        if iface.include_dns_server:
+            copy_elf("dns_server", "dns_server", iface.index)
+            BuildConstants.sdf().add_pd(iface.dns_server.pd)
 
         for ip_filter in iface.filters.values():
             copy_elf(ip_filter.pd.program_image[:-5], ip_filter.pd.program_image[:-5], iface.index)
@@ -284,6 +292,23 @@ def wire_interface_connections(
             iface.dhcp_server.arp_queue = iface.arp_requester.add_arp_client(
                 iface.dhcp_server, max_retries=dhcp_arp_probe_retries
             )
+
+        if iface.include_dns_server:
+            dns = iface.dns_server
+            dns.connect_dhcp_server(iface.dhcp_server)
+            router.interfaces[iface.index].dns_server = dns.connect_router(router)
+            iface.rx_virtualiser.add_active_net_client(
+                dns, eththype_ip, ipv4_proto_udp, port=dns_server_port, tx=True, dst_ip=dns.ip,
+            )
+            timer_system.add_client(dns.pd)
+
+        # DNS replies may enter via any interface
+        for dns_iface in fw_interfaces:
+            if dns_iface.include_dns_server:
+                dns = dns_iface.dns_server
+                iface.rx_virtualiser.add_active_net_client(
+                    dns, eththype_ip, ipv4_proto_udp, port=dns.forward_port, dst_ip=dns.ip,
+                )
 
         for protocol, ip_filter in iface.filters.items():
             # Filter receives traffic from the Rx virtualiser
@@ -397,6 +422,23 @@ def embed_dhcp_configs(obj_copy_path: str) -> None:
             ("timer_client_config", f"{BuildConstants.output_dir()}/timer_client_{dhcp.name}.data"),
         ):
             update_elf_section(obj_copy_path, dhcp.pd.program_image, section, data_path)
+
+
+def embed_dns_configs(obj_copy_path: str) -> None:
+    """Embed sDDF resources only for DNS servers present in this system."""
+    for iface in fw_interfaces:
+        if not iface.include_dns_server:
+            continue
+        dns = iface.dns_server
+        for rx_iface in fw_interfaces:
+            update_elf_section(
+                obj_copy_path, dns.pd.program_image, f"net_config_{rx_iface.index}",
+                f"{rx_iface.out_dir}/net_client_{dns.name}.data",
+            )
+        update_elf_section(
+            obj_copy_path, dns.pd.program_image, "timer_client_config",
+            f"{BuildConstants.output_dir()}/timer_client_{dns.name}.data",
+        )
 
 
 def serialize_all_fw_configs(

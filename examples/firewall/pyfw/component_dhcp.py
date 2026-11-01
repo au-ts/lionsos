@@ -20,7 +20,6 @@ class DhcpServer(Component, FwDhcpServerConfig):
     ) -> None:
         assert net_interface.include_dhcp_server
         assert net_interface.dhcp_pool_start is not None
-        assert net_interface.dhcp_dns is not None
         assert 0 <= net_interface.dhcp_pool_size <= dhcp_lease_buffer.capacity
 
         super().__init__(
@@ -44,10 +43,17 @@ class DhcpServer(Component, FwDhcpServerConfig):
             pool_size=net_interface.dhcp_pool_size,
             netmask=net_interface.netmask_int,
             router=net_interface.ip_int,
-            dns=NetworkInterface.ip_to_int(net_interface.dhcp_dns),
+            dns=net_interface.dhcp_dns_int,
             lease_time=net_interface.dhcp_lease_time,
             domain=net_interface.dhcp_domain,
             authoritative=net_interface.dhcp_authoritative,
+            dns_enabled=net_interface.include_dns_server,
+            dns_ch=None if net_interface.include_dns_server else 0,
+            dns_update=(
+                None
+                if net_interface.include_dns_server
+                else RegionResource(vaddr=0, size=0)
+            ),
             arp_queue=None,
             lease_table=self._dhcp_lease_mr.map(self.pd, "rw"),
             lease_table_capacity=dhcp_lease_buffer.capacity,
@@ -60,3 +66,7 @@ class DhcpServer(Component, FwDhcpServerConfig):
         assert self.mac_addr is not None and len(self.mac_addr) == Mac802Bytes
         assert self.ip is not None and self.ip != 0
         assert self.arp_queue is not None
+        assert self.dns_ch is not None
+        assert self.dns_update is not None
+        if self.dns_enabled:
+            assert self.dns_update.vaddr != 0

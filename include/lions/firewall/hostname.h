@@ -9,7 +9,7 @@
 #include <stdbool.h>
 #include <stddef.h>
 #include <stdint.h>
-#include <lions/firewall/dhcp.h>
+#include <lions/firewall/dns.h>
 
 /* Compare all bytes up to len, ignoring case for ASCII letters. */
 static inline bool fw_ascii_equal(const void *a, size_t a_len, const void *b, size_t b_len)
@@ -41,7 +41,7 @@ static inline bool fw_ascii_equal(const void *a, size_t a_len, const void *b, si
 static inline bool fw_hostname_label_valid(const void *data, size_t len)
 {
     const uint8_t *label = (const uint8_t *)data;
-    if (len == 0 || len > DHCP_HOSTNAME_MAX_LEN || label[0] == '-' || label[len - 1] == '-') {
+    if (len == 0 || len > DNS_LABEL_MAX_LEN || label[0] == '-' || label[len - 1] == '-') {
         return false;
     }
     for (size_t i = 0; i < len; i++) {
