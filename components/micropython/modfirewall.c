@@ -112,9 +112,9 @@ static void raise_error(fw_os_err_t err)
 }
 
 /* Checks if an interface index is valid. Raises a micropython error if invalid. */
-static bool check_interface_index(uint8_t interface_idx)
+static bool check_interface_index(mp_int_t interface_idx)
 {
-    if (interface_idx >= fw_config.num_interfaces) {
+    if (interface_idx < 0 || interface_idx >= fw_config.num_interfaces) {
         raise_error(OS_ERR_INVALID_INTERFACE);
         return false;
     }
@@ -192,18 +192,64 @@ static mp_obj_t interface_get_name(mp_obj_t interface_idx_in)
 
 static MP_DEFINE_CONST_FUN_OBJ_1(interface_get_name_obj, interface_get_name);
 
-/* Get IP address for network interface */
+static void interface_state_get(uint8_t interface_idx)
+{
+    microkit_mr_set(FW_INTERFACE_STATUS_ARG_INTERFACE, interface_idx);
+    microkit_msginfo reply = microkit_ppcall(fw_config.router.routing_ch,
+                                             microkit_msginfo_new(FW_INTERFACE_STATUS, FW_INTERFACE_STATUS_NUM_ARGS));
+    if (microkit_msginfo_get_count(reply) != FW_INTERFACE_NUM_RET
+        || microkit_mr_get(FW_INTERFACE_RET_ERR) != FW_INTERFACE_ERR_OKAY) {
+        raise_error(OS_ERR_INTERNAL_ERROR);
+    }
+}
+
+/* Get the current IP address, or zero if no lease. */
 static mp_obj_t interface_get_ip(mp_obj_t interface_idx_in)
 {
-    uint8_t interface_idx = mp_obj_get_int(interface_idx_in);
+    mp_int_t interface_idx = mp_obj_get_int(interface_idx_in);
     if (!check_interface_index(interface_idx)) {
         return mp_const_none;
     }
 
-    return mp_obj_new_int_from_uint(fw_config.interfaces[interface_idx].ip);
+    interface_state_get(interface_idx);
+    return mp_obj_new_int_from_uint(microkit_mr_get(FW_INTERFACE_RET_IP));
 }
 
 static MP_DEFINE_CONST_FUN_OBJ_1(interface_get_ip_obj, interface_get_ip);
+
+static mp_obj_t interface_get_net_state(mp_obj_t interface_idx_in)
+{
+    mp_int_t interface_idx = mp_obj_get_int(interface_idx_in);
+    if (!check_interface_index(interface_idx)) {
+        return mp_const_none;
+    }
+
+    interface_state_get(interface_idx);
+    uint32_t ip = microkit_mr_get(FW_INTERFACE_RET_IP);
+    uint8_t subnet = microkit_mr_get(FW_INTERFACE_RET_SUBNET);
+    uint32_t gateway = microkit_mr_get(FW_INTERFACE_RET_GATEWAY);
+    uint32_t dns = microkit_mr_get(FW_INTERFACE_RET_DNS);
+    uint64_t expiry = microkit_mr_get(FW_INTERFACE_RET_LEASE_EXPIRY);
+    bool dhcp = fw_config.interfaces[interface_idx].dhcp_client;
+
+    mp_obj_t remaining = mp_const_none;
+    if (dhcp && ip != 0 && expiry != 0) {
+        uint64_t now = sddf_timer_time_now(timer_config.driver_id);
+        remaining = mp_obj_new_int_from_ull(expiry > now ? (expiry - now) / NS_IN_S : 0);
+    }
+
+    mp_obj_t tuple[6] = {
+        mp_obj_new_int_from_uint(ip),
+        mp_obj_new_int_from_uint(subnet),
+        mp_obj_new_int_from_uint(gateway),
+        mp_obj_new_int_from_uint(dns),
+        remaining,
+        mp_obj_new_bool(dhcp),
+    };
+    return mp_obj_new_tuple(6, tuple);
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_1(interface_get_net_state_obj, interface_get_net_state);
 
 /* Add a route to the routing table for a network interface */
 static mp_obj_t route_add(mp_uint_t n_args, const mp_obj_t *args)
@@ -618,6 +664,7 @@ static MP_DEFINE_CONST_FUN_OBJ_2(dhcp_lease_get_nth_obj, dhcp_lease_get_nth);
 static const mp_rom_map_elem_t lions_firewall_module_globals_table[] = {
     { MP_OBJ_NEW_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_lions_firewall) },
     { MP_ROM_QSTR(MP_QSTR_interface_ip_get), MP_ROM_PTR(&interface_get_ip_obj) },
+    { MP_ROM_QSTR(MP_QSTR_interface_net_state_get), MP_ROM_PTR(&interface_get_net_state_obj) },
     { MP_ROM_QSTR(MP_QSTR_route_delete), MP_ROM_PTR(&route_delete_obj) },
     { MP_ROM_QSTR(MP_QSTR_route_get_nth), MP_ROM_PTR(&route_get_nth_obj) },
     { MP_ROM_QSTR(MP_QSTR_ping_response_set), MP_ROM_PTR(&ping_response_set_obj) },

@@ -14,6 +14,7 @@ from config_structs import (
     FwConnectionResource,
     FwIcmpModuleInterfaceConfig,
     FwIcmpModuleConfig,
+    FwInterfaceUpdate,
 )
 
 SDF_Channel = SystemDescription.Channel
@@ -39,6 +40,7 @@ class IcmpModule(Component, FwIcmpModuleConfig):
                 FwIcmpModuleInterfaceConfig(
                     mac_addr=interface.mac_list,
                     ip=interface.ip_int,
+                    update=FwInterfaceUpdate(enabled=False, ch=0),
                     filters=[],
                 )
                 for interface in BuildConstants.interfaces()

@@ -20,6 +20,7 @@ from config_structs import (
     FwConnectionResource,
     FwRouterConfig,
     FwRouterInterface,
+    FwInterfaceUpdate,
     FwRoutingEntry,
     FwWebserverRouterConfig,
     RegionResource,
@@ -61,7 +62,9 @@ class Router(Component, FwRouterConfig):
                 FwRouterInterface(
                     mac_addr=iface.mac_list,
                     ip=iface.ip_int,
-                    subnet=iface.subnet_bits,
+                    subnet=iface.subnet_bits or 0,
+                    dhcp_client=iface.include_dhcp_client,
+                    update=FwInterfaceUpdate(enabled=False, ch=0),
                     rx_free=None,
                     tx_active=None,
                     data=None,
@@ -77,15 +80,16 @@ class Router(Component, FwRouterConfig):
                 )
             )
 
-            # Create a direct route for interface subnets
-            self._initial_routes.append(
-                FwRoutingEntry(
-                    ip=iface.ip_int,
-                    subnet=iface.subnet_bits,
-                    interface=iface.index,
-                    next_hop=0,
+            # Dynamic interfaces gain their connected route when a lease is installed.
+            if not iface.include_dhcp_client:
+                self._initial_routes.append(
+                    FwRoutingEntry(
+                        ip=iface.ip_int,
+                        subnet=iface.subnet_bits,
+                        interface=iface.index,
+                        next_hop=0,
+                    )
                 )
-            )
 
         for route in initial_routes:
             self._initial_routes.append(route)
@@ -151,10 +155,8 @@ class Router(Component, FwRouterConfig):
 
 
     def finalise_config(self) -> None:
-        assert self.initial_routes is not None and len(self.initial_routes) >= len(BuildConstants.interfaces())
+        assert self.initial_routes is not None
         assert self.interfaces is not None and len(self.interfaces) == len(BuildConstants.interfaces())
         for iface in self.interfaces:
             assert iface.mac_addr is not None and len(iface.mac_addr) == Mac802Bytes
-            assert iface.ip is not None and iface.ip != 0
-            assert iface.subnet is not None and iface.subnet > 0
             assert iface.filters is not None and len(iface.filters) == len(supported_protocols)

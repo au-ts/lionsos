@@ -18,6 +18,7 @@ from config_structs import (
     FwArpRequesterConfig,
     FwArpResponderConfig,
     FwMaxArpRequesterClients,
+    FwInterfaceUpdate,
     RegionResource,
 )
 
@@ -50,6 +51,7 @@ class ArpRequester(Component, FwArpRequesterConfig):
             interface=net_interface.index,
             mac_addr=net_interface.mac_list,
             ip=net_interface.ip_int,
+            update=FwInterfaceUpdate(enabled=False, ch=0),
             arp_clients=[],
             client_max_retries=[],
             arp_cache=self._arp_cache_mr.map(self.pd, "rw"),
@@ -112,7 +114,7 @@ class ArpRequester(Component, FwArpRequesterConfig):
 
     def finalise_config(self) -> None:
         assert self.mac_addr is not None and len(self.mac_addr) == Mac802Bytes
-        assert self.ip is not None and self.ip != 0
+        assert self.ip is not None
 
         assert (
             self.arp_clients is not None
@@ -143,8 +145,9 @@ class ArpResponder(Component, FwArpResponderConfig):
             interface=net_interface.index,
             mac_addr=net_interface.mac_list,
             ip=net_interface.ip_int,
+            update=FwInterfaceUpdate(enabled=False, ch=0),
         )
 
     def finalise_config(self) -> None:
         assert self.mac_addr is not None and len(self.mac_addr) == Mac802Bytes
-        assert self.ip is not None and self.ip != 0
+        assert self.ip is not None

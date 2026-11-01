@@ -149,12 +149,18 @@ def getInterfaces(request):
         count = lions_firewall.interface_count_get()
         interfaces = []
         for i in range(count):
+            ip, subnet, gateway, dns, lease_remaining, dhcp = lions_firewall.interface_net_state_get(i)
             interfaces.append({
                 "interface": lions_firewall.interface_name_get(i),
                 "mac": tupleToMac(lions_firewall.interface_mac_get(i)),
-                "ip": intToIp(lions_firewall.interface_ip_get(i))
+                "ip": intToIp(ip) if ip != 0 else None,
+                "subnet": subnet,
+                "gateway": intToIp(gateway) if gateway != 0 else None,
+                "dns": intToIp(dns) if dns != 0 else None,
+                "lease_remaining": lease_remaining,
+                "dhcp": dhcp,
             })
-        return {"interfaces": interfaces}
+        return {"interfaces": interfaces}, 200, {"Cache-Control": "no-store"}
     except OSError as OSErr:
         print(f"UI SERVER|ERR: OS Error: getInterfaces: {OSErrStrings[OSErr.errno]}")
         return {"error": OSErrStrings[OSErr.errno]}, 404
@@ -514,39 +520,87 @@ def index(request):
             <th>Interface</th>
             <th>MAC Address</th>
             <th>Network IP</th>
+            <th>Source</th>
+            <th>Gateway</th>
+            <th>Learned DNS</th>
+            <th>Lease Remaining</th>
           </tr>
         </thead>
         <tbody id="interfaces-body">
-          <tr><td colspan="3">Loading interface data...</td></tr>
+          <tr><td colspan="7">Loading interface data...</td></tr>
         </tbody>
       </table>
     </div>
     <script>
       document.addEventListener("DOMContentLoaded", function() {
         var tbody = document.getElementById("interfaces-body");
-        tbody.innerHTML = "";
-        fetch("/api/interfaces")
+        var loading = false;
+
+        function showMessage(text) {
+          tbody.textContent = "";
+          var row = document.createElement("tr");
+          var cell = document.createElement("td");
+          cell.colSpan = 7;
+          cell.textContent = text;
+          row.appendChild(cell);
+          tbody.appendChild(row);
+        }
+
+        function leaseTime(info) {
+          if (!info.dhcp || !info.ip) {
+            return "-";
+          }
+          if (info.lease_remaining === null) {
+            return "Infinite";
+          }
+          var seconds = info.lease_remaining;
+          var hours = Math.floor(seconds / 3600);
+          var minutes = Math.floor(seconds / 60) % 60;
+          return (hours ? hours + "h " : "") +
+                 (hours || minutes ? minutes + "m " : "") + (seconds % 60) + "s";
+        }
+
+        function loadInterfaces() {
+          if (loading) {
+            return;
+          }
+          loading = true;
+          fetch("/api/interfaces", { cache: "no-store" })
           .then(function(response) { return response.json(); })
           .then(function(data) {
             if (data.error) {
-              tbody.innerHTML = "<tr><td colspan='3'>Error: " + data.error + "</td></tr>";
+              showMessage("Error: " + data.error);
               return;
             }
             if (data.interfaces.length === 0) {
-              tbody.innerHTML = "<tr><td colspan='3'>No interfaces found</td></tr>";
+              showMessage("No interfaces found");
               return;
             }
+            tbody.textContent = "";
             data.interfaces.forEach(function(info) {
               var row = document.createElement("tr");
-              row.innerHTML = "<td>" + info.interface + "</td>" +
-                              "<td>" + info.mac + "</td>" +
-                              "<td>" + info.ip + "</td>";
+              var cells = [info.interface, info.mac,
+                           info.ip ? info.ip + "/" + info.subnet : "Awaiting DHCP lease",
+                           info.dhcp ? "DHCP" : "Static", info.gateway || "-",
+                           info.dns || "-", leaseTime(info)];
+              cells.forEach(function(text) {
+                var cell = document.createElement("td");
+                cell.textContent = text;
+                row.appendChild(cell);
+              });
               tbody.appendChild(row);
             });
           })
           .catch(function(err) {
-            tbody.innerHTML = "<tr><td colspan='3'>Error retrieving interfaces</td></tr>";
+            showMessage("Error retrieving interfaces");
+          })
+          .finally(function() {
+            loading = false;
           });
+        }
+
+        loadInterfaces();
+        setInterval(loadInterfaces, 5000);
       });
     </script>
   </body>

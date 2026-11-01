@@ -17,6 +17,7 @@ class Component(ABC, Serializable):
         period: int = 0,
         stack_size: int = 0,
     ) -> None:
+        self.priority = priority
         self.pd = ProtectionDomain(
             name,
             elf,

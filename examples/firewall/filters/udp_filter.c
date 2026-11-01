@@ -145,6 +145,26 @@ static void filter(void)
 
 microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
 {
+    if (filter_config.update.enabled && ch == filter_config.update.ch) {
+        fw_interface_err_t err = FW_INTERFACE_ERR_INVALID;
+        if (microkit_msginfo_get_label(msginfo) == FW_INTERFACE_QUIESCE
+            && microkit_msginfo_get_count(msginfo) == 0) {
+            bool returned = fw_net_rx_drain(&rx_queue);
+            filter_state.internal_instances_table->size = 0;
+            if (returned && net_require_signal_free(&rx_queue)) {
+                net_cancel_signal_free(&rx_queue);
+                microkit_deferred_notify(net_config.rx.id);
+            }
+            err = FW_INTERFACE_ERR_OKAY;
+        }
+        microkit_mr_set(FW_INTERFACE_RET_ERR, err);
+        return microkit_msginfo_new(0, 1);
+    }
+    if (ch != filter_config.webserver.ch) {
+        microkit_mr_set(FILTER_RET_ERR, FILTER_ERR_UNSUPPORTED_ACTION);
+        return microkit_msginfo_new(0, 1);
+    }
+
     switch (microkit_msginfo_get_label(msginfo)) {
     case FILTER_SET_DEFAULT_ACTION: {
         fw_action_t action = microkit_mr_get(FILTER_SET_DEFAULT_ARG_ACTION);

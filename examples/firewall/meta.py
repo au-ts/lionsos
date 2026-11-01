@@ -18,7 +18,7 @@ from pyfw.memory_layout import (
 from pyfw.specs import TrackedNet, FirewallMemoryRegion, NetworkDevice, render_system
 from pyfw.component_arp import ArpRequester, ArpResponder
 from pyfw.component_bridge import Bridge
-from pyfw.component_dhcp import DhcpServer
+from pyfw.component_dhcp import DhcpClient, DhcpServer
 from pyfw.component_dns import DnsServer
 from pyfw.component_filter import Filter
 from pyfw.component_icmp import IcmpModule
@@ -38,6 +38,7 @@ from pyfw.constants import (
     eththype_ip,
     ipv4_proto_udp,
     dhcp_server_port,
+    dhcp_client_port,
     dns_server_port,
     dhcp_arp_probe_retries,
 )
@@ -75,6 +76,8 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
         iface.bridge = Bridge(iface, iface.priorities.bridge)
         if iface.include_dhcp_server:
             iface.dhcp_server = DhcpServer(iface, iface.priorities.dhcp_server)
+        if iface.include_dhcp_client:
+            iface.dhcp_client = DhcpClient(iface, iface.priorities.dhcp_client)
         if iface.include_dns_server:
             iface.dns_server = DnsServer(iface, iface.priorities.dns_server)
 
@@ -246,6 +249,9 @@ def register_pds(
         if iface.include_dhcp_server:
             copy_elf("dhcp_server", "dhcp_server", iface.index)
             BuildConstants.sdf().add_pd(iface.dhcp_server.pd)
+        if iface.include_dhcp_client:
+            copy_elf("dhcp_client", "dhcp_client", iface.index)
+            BuildConstants.sdf().add_pd(iface.dhcp_client.pd)
         if iface.include_dns_server:
             copy_elf("dns_server", "dns_server", iface.index)
             BuildConstants.sdf().add_pd(iface.dns_server.pd)
@@ -270,7 +276,7 @@ def wire_interface_connections(
 
         # ARP requester receives and transmits net traffic
         iface.rx_virtualiser.add_active_net_client(
-            iface.arp_requester, ethtype_arp, arp_eth_opcode_response, tx = True
+            iface.arp_requester, ethtype_arp, arp_eth_opcode_response, tx = True, no_ip = True
         )
 
         # Router is an ARP requester client
@@ -292,6 +298,20 @@ def wire_interface_connections(
             iface.dhcp_server.arp_queue = iface.arp_requester.add_arp_client(
                 iface.dhcp_server, max_retries=dhcp_arp_probe_retries
             )
+
+        if iface.include_dhcp_client:
+            client = iface.dhcp_client
+            iface.rx_virtualiser.add_active_net_client(
+                client, eththype_ip, ipv4_proto_udp, port=dhcp_client_port, tx=True, no_ip=True,
+            )
+            client.arp_queue = iface.arp_requester.add_arp_client(
+                client, max_retries=dhcp_arp_probe_retries
+            )
+            client.rx_ch = client.connect_update(iface.rx_virtualiser, iface.rx_virtualiser.update)
+            client.router_ch = client.connect_update(router, router.interfaces[iface.index].update)
+            client.arp_requester_ch = client.connect_update(iface.arp_requester, iface.arp_requester.update)
+            client.arp_responder_ch = client.connect_update(iface.arp_responder, iface.arp_responder.update)
+            timer_system.add_client(client.pd)
 
         if iface.include_dns_server:
             dns = iface.dns_server
@@ -319,6 +339,10 @@ def wire_interface_connections(
             router.interfaces[iface.index].filters.append(
                 ip_filter.connect_router(router)
             )
+            if iface.include_dhcp_client:
+                iface.dhcp_client.filter_chs.append(
+                    iface.dhcp_client.connect_update(ip_filter, ip_filter.update)
+                )
 
         # Router needs access to the Rx DMA region
         router.interfaces[iface.index].data = iface.rx_dma_region.map(router.pd, "rw")
@@ -356,6 +380,10 @@ def wire_icmp_connections(
     """Wire ICMP module connections."""
     for iface in fw_interfaces:
         iface.net_system.add_client_with_copier(icmp_module.pd, rx=False)
+        if iface.include_dhcp_client:
+            iface.dhcp_client.icmp_ch = iface.dhcp_client.connect_update(
+                icmp_module, icmp_module.interfaces[iface.index].update
+            )
 
         # ICMP module needs to be connected to all filters supporting the reject action
         for ip_filter in iface.filters.values():
@@ -412,16 +440,19 @@ def wire_webserver_connections(
     return webserver_lib_sddf_lwip
 
 def embed_dhcp_configs(obj_copy_path: str) -> None:
-    """Embed sDDF resources only for DHCP servers present in this system."""
+    """Embed sDDF resources for the configured DHCP clients and servers."""
     for iface in fw_interfaces:
-        if not iface.include_dhcp_server:
-            continue
-        dhcp = iface.dhcp_server
-        for section, data_path in (
-            ("net_client_config", f"{iface.out_dir}/net_client_{dhcp.name}.data"),
-            ("timer_client_config", f"{BuildConstants.output_dir()}/timer_client_{dhcp.name}.data"),
-        ):
-            update_elf_section(obj_copy_path, dhcp.pd.program_image, section, data_path)
+        components = []
+        if iface.include_dhcp_server:
+            components.append(iface.dhcp_server)
+        if iface.include_dhcp_client:
+            components.append(iface.dhcp_client)
+        for dhcp in components:
+            for section, data_path in (
+                ("net_client_config", f"{iface.out_dir}/net_client_{dhcp.name}.data"),
+                ("timer_client_config", f"{BuildConstants.output_dir()}/timer_client_{dhcp.name}.data"),
+            ):
+                update_elf_section(obj_copy_path, dhcp.pd.program_image, section, data_path)
 
 
 def embed_dns_configs(obj_copy_path: str) -> None:

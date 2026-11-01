@@ -99,8 +99,7 @@ interfaces = [
         name="external",
         ports=[0],
         mac=(0x00, 0x01, 0xC0, 0x39, 0xD5, 0x18),
-        ip="172.16.2.1",
-        subnet_bits=16,
+        include_dhcp_client=True,
     ),
     NetworkInterface(
         index=1,
@@ -352,6 +351,7 @@ arp_eth_opcode_response = 2
 
 # TCP/UDP port numbers
 dhcp_server_port = 67
+dhcp_client_port = 68
 dns_server_port = 53
 # Port used for forwarding DNS requests - TODO make this port randomly assigned at runtime for security
 dns_forward_port_base = 53000

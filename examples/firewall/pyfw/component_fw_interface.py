@@ -5,7 +5,7 @@ from typing import Dict, Iterator, Optional
 from pyfw.component_arp import ArpRequester, ArpResponder
 from pyfw.component_base import Component
 from pyfw.component_bridge import Bridge
-from pyfw.component_dhcp import DhcpServer
+from pyfw.component_dhcp import DhcpClient, DhcpServer
 from pyfw.component_dns import DnsServer
 from pyfw.component_filter import Filter
 from pyfw.component_net_interface import NetworkInterface
@@ -27,6 +27,7 @@ class FirewallInterface(NetworkInterface):
             ip=network_interface.ip,
             subnet_bits=network_interface.subnet_bits,
             include_dhcp_server=network_interface.include_dhcp_server,
+            include_dhcp_client=network_interface.include_dhcp_client,
             dhcp_pool_start=network_interface.dhcp_pool_start,
             dhcp_pool_size=network_interface.dhcp_pool_size,
             dhcp_dns=network_interface.dhcp_dns,
@@ -45,6 +46,7 @@ class FirewallInterface(NetworkInterface):
         self._arp_responder: Optional[ArpResponder] = None
         self._bridge: Optional[Bridge] = None
         self._dhcp_server: Optional[DhcpServer] = None
+        self._dhcp_client: Optional[DhcpClient] = None
         self._dns_server: Optional[DnsServer] = None
         self._filters: Dict[int, Filter] = dict()
         self._rx_dma_region: Optional[FirewallMemoryRegion] = None
@@ -127,6 +129,16 @@ class FirewallInterface(NetworkInterface):
         self._dhcp_server = dhcp_server
 
     @property
+    def dhcp_client(self) -> DhcpClient:
+        assert self._dhcp_client is not None
+        return self._dhcp_client
+
+    @dhcp_client.setter
+    def dhcp_client(self, dhcp_client: DhcpClient):
+        assert self.include_dhcp_client
+        self._dhcp_client = dhcp_client
+
+    @property
     def dns_server(self) -> DnsServer:
         assert self._dns_server is not None
         return self._dns_server
@@ -169,6 +181,8 @@ class FirewallInterface(NetworkInterface):
         yield self.bridge
         if self.include_dhcp_server:
             yield self.dhcp_server
+        if self.include_dhcp_client:
+            yield self.dhcp_client
         if self.include_dns_server:
             yield self.dns_server
         for ip_filter in self.filters.values():

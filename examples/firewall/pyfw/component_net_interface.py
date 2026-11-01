@@ -16,6 +16,8 @@ class InterfacePriorities:
     arp_responder: int = 96
     dns_server: int = 95
     dhcp_server: int = 94
+    # DHCP client should have lowest priority (it needs to PPC into other PDs when lease updates)
+    dhcp_client: int = 89
     filters: dict[str, int] = field(
         default_factory=lambda: {
             "icmp": 90,
@@ -31,9 +33,10 @@ class NetworkInterface:
     name: str
     ports: List[int]
     mac: Tuple[int, ...]
-    ip: str
-    subnet_bits: int
+    ip: str | None = None
+    subnet_bits: int | None = None
     include_dhcp_server: bool = False
+    include_dhcp_client: bool = False
     dhcp_pool_start: str | None = None
     dhcp_pool_size: int = 0
     dhcp_dns: str | None = None
@@ -45,12 +48,32 @@ class NetworkInterface:
     priorities: InterfacePriorities = field(default_factory=InterfacePriorities)
 
     def __post_init__(self):
+        from ipaddress import IPv4Address, IPv4Network
+
+        if self.include_dhcp_client:
+            assert (
+                self.ip is None and self.subnet_bits is None
+            ), "A DHCP client cannot have a static IP or prefix"
+            assert (
+                not self.include_dhcp_server
+            ), "A DHCP server requires a static address"
+        else:
+            assert (
+                self.ip is not None and self.subnet_bits is not None
+            ), "A static interface must have an IP and subnet prefix"
+            assert 1 <= self.subnet_bits <= 32
+            address = IPv4Address(self.ip)
+            assert (
+                not address.is_unspecified
+                and not address.is_multicast
+                and not address.is_loopback
+            )
+            assert int(address) != 0xFFFFFFFF
+
         # DNS server requires DHCP server to be present
         assert not self.include_dns_server or self.include_dhcp_server
         if not self.include_dhcp_server:
             return
-
-        from ipaddress import IPv4Address, IPv4Network
 
         assert self.dhcp_pool_start is not None
         assert 0 < self.dhcp_pool_size <= 0xFFFF
@@ -103,7 +126,8 @@ class NetworkInterface:
 
     @property
     def ip_int(self) -> int:
-        return self.ip_to_int(self.ip)
+        # Will be 0 if the interface is dynamic (has a DHCP client)
+        return 0 if self.ip is None else self.ip_to_int(self.ip)
 
     @property
     def netmask_int(self) -> int:

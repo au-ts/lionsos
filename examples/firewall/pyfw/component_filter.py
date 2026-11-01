@@ -18,6 +18,7 @@ from pyfw.specs import FirewallMemoryRegion
 from config_structs import (
     FwConnectionResource,
     FwFilterConfig,
+    FwInterfaceUpdate,
     FwWebserverFilterConfig,
 )
 
@@ -78,6 +79,7 @@ class Filter(Component, FwFilterConfig):
         FwFilterConfig.__init__(
             self,
             interface=iface_index,
+            update=FwInterfaceUpdate(enabled=False, ch=0),
             router=None,
             internal_instances=self._local_instance_mr.map(self.pd, "rw"),
             external_instances=[],

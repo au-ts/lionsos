@@ -299,6 +299,46 @@ static uint16_t arp_table_flush(void)
     return flushed;
 }
 
+static void update_address(uint32_t ip)
+{
+    arp_config.ip = 0;
+    bool returned = fw_net_rx_drain(&rx_queue);
+    for (uint16_t i = 0; i < arp_table.capacity; i++) {
+        arp_table.entries[i].state = ARP_STATE_INVALID;
+    }
+    for (uint8_t client = 0; client < arp_config.num_arp_clients; client++) {
+        fw_arp_request_t request;
+        while (!fw_queue_empty(&arp_req_queue[client])) {
+            int err = fw_dequeue(&arp_req_queue[client], &request);
+            assert(!err);
+        }
+        while (!fw_queue_empty(&arp_resp_queue[client])) {
+            int err = fw_dequeue(&arp_resp_queue[client], &request);
+            assert(!err);
+        }
+        notify_client[client] = false;
+    }
+    arp_config.ip = ip;
+    if (returned && net_require_signal_free(&rx_queue)) {
+        net_cancel_signal_free(&rx_queue);
+        microkit_deferred_notify(net_config.rx.id);
+    }
+}
+
+microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
+{
+    fw_interface_err_t err = FW_INTERFACE_ERR_INVALID;
+    if (arp_config.update.enabled && ch == arp_config.update.ch
+        && microkit_msginfo_get_label(msginfo) == FW_INTERFACE_UPDATE
+        && microkit_msginfo_get_count(msginfo) == FW_INTERFACE_UPDATE_NUM_ARGS
+        && microkit_mr_get(FW_INTERFACE_ARG_IP) <= UINT32_MAX) {
+        update_address(microkit_mr_get(FW_INTERFACE_ARG_IP));
+        err = FW_INTERFACE_ERR_OKAY;
+    }
+    microkit_mr_set(FW_INTERFACE_RET_ERR, err);
+    return microkit_msginfo_new(0, 1);
+}
+
 void init(void)
 {
     assert(net_config_check_magic((void *)&net_config));

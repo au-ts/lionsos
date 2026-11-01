@@ -9,6 +9,7 @@ RUN DEBIAN_FRONTEND=noninteractive
 RUN apt-get update \
   && apt install -y bridge-utils \
   && apt install -y isc-dhcp-client \
+  && apt install -y dnsmasq-base \
   && apt install -y qemu-system-arm \
   && apt-get install -y uml-utilities \
   && apt-get install -y iproute2 \

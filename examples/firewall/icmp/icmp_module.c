@@ -39,6 +39,9 @@ static bool process_icmp_request(icmp_req_t *req, bool *transmitted)
     }
 
     uint8_t out_int = req->out_interface;
+    if (icmp_config.interfaces[out_int].ip == 0) {
+        return false;
+    }
     if (net_queue_empty_free(&net_queue[out_int])) {
         return false;
     }
@@ -133,8 +136,7 @@ static bool process_icmp_request(icmp_req_t *req, bool *transmitted)
         /* Copy entire IP header (minimum + extended options too) */
         memcpy(&icmp_dest->ip_data, &req->ip_hdr, IPV4_HDR_LEN_MIN);
         if (orig_ip_hdr_len > IPV4_HDR_LEN_MIN) {
-                 memcpy(&icmp_dest->ip_data[IPV4_HDR_LEN_MIN], &req->ip_hdr_extra,
-                   orig_ip_hdr_len - IPV4_HDR_LEN_MIN);
+            memcpy(&icmp_dest->ip_data[IPV4_HDR_LEN_MIN], &req->ip_hdr_extra, orig_ip_hdr_len - IPV4_HDR_LEN_MIN);
         }
 
         /* Copy first bytes of data if applicable */
@@ -185,8 +187,7 @@ static bool process_icmp_request(icmp_req_t *req, bool *transmitted)
         /* Copy entire IP header (minimum + extended options) */
         memcpy(&icmp_redirect->ip_data, &req->ip_hdr, IPV4_HDR_LEN_MIN);
         if (orig_ip_hdr_len > IPV4_HDR_LEN_MIN) {
-            memcpy(&icmp_redirect->ip_data[IPV4_HDR_LEN_MIN], &req->ip_hdr_extra,
-                   orig_ip_hdr_len - IPV4_HDR_LEN_MIN);
+            memcpy(&icmp_redirect->ip_data[IPV4_HDR_LEN_MIN], &req->ip_hdr_extra, orig_ip_hdr_len - IPV4_HDR_LEN_MIN);
         }
 
         /* Copy first bytes of data if applicable */
@@ -251,14 +252,14 @@ static void generate_icmp(void)
         int err = fw_dequeue(&router_icmp_queue, &req);
         assert(!err);
 
-        LOG_FIREWALL("ICMP MODULE", "processing router ICMP request type %u code %u using interface %u\n",
-                     req.type, req.code, req.out_interface);
+        LOG_FIREWALL("ICMP MODULE", "processing router ICMP request type %u code %u using interface %u\n", req.type,
+                     req.code, req.out_interface);
         process_icmp_request(&req, transmitted);
     }
 
     for (uint8_t out_int = 0; out_int < icmp_config.num_interfaces; out_int++) {
         if (transmitted[out_int]) {
-            microkit_deferred_notify(net_configs[out_int]->tx.id);
+            microkit_notify(net_configs[out_int]->tx.id);
         }
     }
 }
@@ -291,4 +292,27 @@ void init(void)
 void notified(microkit_channel ch)
 {
     generate_icmp();
+}
+
+microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
+{
+    fw_interface_err_t err = FW_INTERFACE_ERR_INVALID;
+    if (microkit_msginfo_get_label(msginfo) == FW_INTERFACE_UPDATE
+        && microkit_msginfo_get_count(msginfo) == FW_INTERFACE_UPDATE_NUM_ARGS
+        && microkit_mr_get(FW_INTERFACE_ARG_IP) <= UINT32_MAX) {
+        uint32_t ip = microkit_mr_get(FW_INTERFACE_ARG_IP);
+        for (uint8_t i = 0; i < icmp_config.num_interfaces; i++) {
+            fw_icmp_module_interface_config_t *iface = &icmp_config.interfaces[i];
+            if (iface->update.enabled && ch == iface->update.ch) {
+                iface->ip = 0;
+                // Process all pending ICMP requests - any involving this interface will be dropped as IP is 0
+                generate_icmp();
+                iface->ip = ip;
+                err = FW_INTERFACE_ERR_OKAY;
+                break;
+            }
+        }
+    }
+    microkit_mr_set(FW_INTERFACE_RET_ERR, err);
+    return microkit_msginfo_new(0, 1);
 }

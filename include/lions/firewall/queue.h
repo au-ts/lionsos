@@ -10,6 +10,7 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sddf/network/queue.h>
 #include <sddf/util/fence.h>
 #include <sddf/util/util.h>
 
@@ -30,6 +31,27 @@ typedef struct fw_queue {
     /* capacity of the queue. Must be a power of 2 */
     size_t capacity;
 } fw_queue_t;
+
+/* Return all pending input from a network queue. */
+static inline bool fw_net_rx_drain(net_queue_handle_t *queue)
+{
+    bool returned = false;
+    while (true) {
+        while (!net_queue_empty_active(queue)) {
+            net_buff_desc_t buffer;
+            int err = net_dequeue_active(queue, &buffer);
+            assert(!err);
+            err = net_enqueue_free(queue, buffer);
+            assert(!err);
+            returned = true;
+        }
+        net_request_signal_active(queue);
+        if (net_queue_empty_active(queue)) {
+            return returned;
+        }
+        net_cancel_signal_active(queue);
+    }
+}
 
 /**
  * Get the number of valid entries in the queue.

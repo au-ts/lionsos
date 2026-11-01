@@ -51,6 +51,16 @@ pkts_waiting_t pkt_waiting_queue[FW_MAX_INTERFACES];        /* Queues holding pa
 /* Routing data structures */
 fw_routing_table_t *routing_table; /* Table holding next hop data for subnets */
 
+typedef struct interface_state {
+    uint32_t ip;
+    uint8_t subnet;
+    uint32_t gateway;
+    uint32_t dns;
+    uint64_t expiry;
+} interface_state_t;
+
+static interface_state_t interface_state[FW_MAX_INTERFACES];
+
 /* Booleans to keep track of which components need to be notified */
 static bool tx_net[FW_MAX_INTERFACES];      /* Packet has been transmitted to the network tx virtualiser */
 static bool tx_webserver;                   /* Packet has been transmitted to the webserver */
@@ -175,6 +185,15 @@ static void route(void)
 
                 LOG_FIREWALL("ROUTING", "received packet on interface %u for ip %s with buffer number %lu\n", interface,
                              ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0), buffer.io_or_offset / NET_BUFFER_SIZE);
+
+                /* Drop packet from an IPless interface */
+                if (interface_state[interface].ip == 0) {
+                    err = fw_enqueue(&rx_free[interface], &buffer);
+                    assert(!err);
+                    returned[interface] = true;
+                    continue;
+                }
+
                 /*
                  * Broadcast traffic should not be transmitted across subnets or
                  * retransmitted, thus it is explicitly dropped. Multicast traffic
@@ -197,7 +216,7 @@ static void route(void)
                 }
 
                 /* Check if packet destined for the firewall */
-                if (ip_hdr->dst_ip == router_config.interfaces[interface].ip) {
+                if (ip_hdr->dst_ip == interface_state[interface].ip) {
                     /* Check for webserver traffic */
                     tcp_hdr_t *tcp_pkt = (tcp_hdr_t *)(pkt_vaddr + transport_layer_offset(ip_hdr));
                     if (ip_hdr->protocol == IPV4_PROTO_TCP && tcp_pkt->dst_port == htons(WEBSERVER_PORT)) {
@@ -237,7 +256,8 @@ static void route(void)
                 fw_routing_err_t fw_err = fw_routing_find_route(routing_table, &next_hop, &subnet, &out_interface);
                 assert(fw_err == ROUTING_ERR_OKAY);
 
-                if (next_hop == FW_ROUTING_NONEXTHOP || next_hop == router_config.interfaces[out_interface].ip) {
+                if (next_hop == FW_ROUTING_NONEXTHOP || interface_state[out_interface].ip == 0
+                    || next_hop == interface_state[out_interface].ip) {
                     /* No route or destined for the firewall but received on the wrong interface, drop packet  */
                     LOG_FIREWALL("ROUTING",
                                  "found no route for ip %s or received on the wrong interface, "
@@ -326,6 +346,8 @@ void init(void)
 
     for (uint8_t interface = 0; interface < router_config.num_interfaces; interface++) {
         fw_router_interface_t *iface = &router_config.interfaces[interface];
+        interface_state[interface].ip = iface->ip;
+        interface_state[interface].subnet = iface->subnet;
         /* Set up firewall filter queues */
         for (int f = 0; f < iface->num_filters; f++) {
             fw_queue_init(&fw_filters[interface][f], iface->filters[f].queue.vaddr, sizeof(net_buff_desc_t),
@@ -382,10 +404,164 @@ void init(void)
                   router_config.webserver.rx_active.capacity);
 }
 
+/* Discard packets waiting on ARP before leaving the interface */
+static void flush_waiting(uint8_t interface)
+{
+    pkts_waiting_t *waiting = &pkt_waiting_queue[interface];
+    while (waiting->length != 0) {
+        pkt_waiting_node_t *root = waiting->packets + waiting->head;
+        pkt_waiting_node_t *node = root;
+        for (uint16_t i = 0; i <= root->num_children; i++) {
+            net_buff_desc_t buffer = { .io_or_offset = node->buffer.offset, .len = node->buffer.len };
+            int err = fw_enqueue(&rx_free[node->buffer.interface], &buffer);
+            assert(!err);
+            returned[node->buffer.interface] = true;
+            if (i < root->num_children) {
+                node = pkts_waiting_next_child(waiting, node);
+            }
+        }
+        pkts_waiting_free_parent(waiting, root);
+    }
+}
+
+static void remove_lease_routes(uint8_t interface)
+{
+    const interface_state_t *state = &interface_state[interface];
+    for (uint16_t i = 0; i < routing_table->size;) {
+        const fw_routing_entry_t *entry = &routing_table->entries[i];
+        bool connected = state->ip != 0 && entry->subnet == state->subnet
+                      && entry->ip == (state->ip & subnet_mask(state->subnet)) && entry->next_hop == 0;
+        bool gateway = state->gateway != 0 && entry->subnet == 0 && entry->next_hop == state->gateway;
+        if (entry->interface == interface && (connected || gateway)) {
+            fw_routing_table_remove_route(routing_table, i);
+        } else {
+            i++;
+        }
+    }
+}
+
+static void deactivate_interface(uint8_t interface)
+{
+    remove_lease_routes(interface);
+    interface_state[interface] = (interface_state_t) { 0 };
+    flush_waiting(interface);
+
+    fw_router_interface_t *iface = &router_config.interfaces[interface];
+    uint8_t sources = iface->num_filters + (iface->dns_server.capacity != 0);
+    for (uint8_t source = 0; source < sources; source++) {
+        fw_queue_t *queue = source < iface->num_filters ? &fw_filters[interface][source] : &dns_servers[interface];
+        while (!fw_queue_empty(queue)) {
+            net_buff_desc_t buffer;
+            int err = fw_dequeue(queue, &buffer);
+            assert(!err);
+            err = fw_enqueue(&rx_free[interface], &buffer);
+            assert(!err);
+            returned[interface] = true;
+        }
+    }
+    fw_arp_request_t response;
+    while (!fw_queue_empty(&arp_resp_queue[interface])) {
+        int err = fw_dequeue(&arp_resp_queue[interface], &response);
+        assert(!err);
+    }
+    notify_arp[interface] = false;
+    for (uint8_t i = 0; i < router_config.num_interfaces; i++) {
+        if (returned[i]) {
+            returned[i] = false;
+            microkit_notify(router_config.interfaces[i].rx_free.ch);
+        }
+    }
+}
+
+static fw_interface_err_t activate_interface(uint8_t interface, const interface_state_t *lease)
+{
+    fw_routing_err_t err = fw_routing_table_add_route(routing_table, interface, lease->ip, lease->subnet, 0);
+    if (err == ROUTING_ERR_OKAY && lease->gateway != 0) {
+        // TODO: This probably should be a toggle? I don't think this was hardcoded before... (Forces dynamic routing to act as WAN)
+        err = fw_routing_table_add_route(routing_table, interface, 0, 0, lease->gateway);
+        if (err != ROUTING_ERR_OKAY) {
+            // Roll back the other route we just added
+            fw_routing_table_remove_route(routing_table, routing_table->size - 1);
+        }
+    }
+    if (err != ROUTING_ERR_OKAY) {
+        return err == ROUTING_ERR_FULL ? FW_INTERFACE_ERR_NO_CAPACITY : FW_INTERFACE_ERR_INVALID;
+    }
+    interface_state[interface] = *lease;
+    return FW_INTERFACE_ERR_OKAY;
+}
+
+static fw_interface_err_t update_interface(uint8_t interface, microkit_msginfo msginfo)
+{
+    unsigned count = microkit_msginfo_get_count(msginfo);
+    uint64_t label = microkit_msginfo_get_label(msginfo);
+    interface_state_t *state = &interface_state[interface];
+    if (label == FW_INTERFACE_DEACTIVATE && count == 0) {
+        deactivate_interface(interface);
+        return FW_INTERFACE_ERR_OKAY;
+    }
+    if ((label != FW_INTERFACE_ACTIVATE && label != FW_INTERFACE_REFRESH) || count != FW_INTERFACE_LEASE_NUM_ARGS
+        || microkit_mr_get(FW_INTERFACE_ARG_IP) == 0 || microkit_mr_get(FW_INTERFACE_ARG_IP) > UINT32_MAX
+        || microkit_mr_get(FW_INTERFACE_ARG_SUBNET) == 0 || microkit_mr_get(FW_INTERFACE_ARG_SUBNET) > 32
+        || microkit_mr_get(FW_INTERFACE_ARG_GATEWAY) > UINT32_MAX
+        || microkit_mr_get(FW_INTERFACE_ARG_DNS) > UINT32_MAX) {
+        return FW_INTERFACE_ERR_INVALID;
+    }
+    interface_state_t lease = {
+        .ip = microkit_mr_get(FW_INTERFACE_ARG_IP),
+        .subnet = microkit_mr_get(FW_INTERFACE_ARG_SUBNET),
+        .gateway = microkit_mr_get(FW_INTERFACE_ARG_GATEWAY),
+        .dns = microkit_mr_get(FW_INTERFACE_ARG_DNS),
+        .expiry = microkit_mr_get(FW_INTERFACE_ARG_LEASE_EXPIRY),
+    };
+    if (label == FW_INTERFACE_ACTIVATE) {
+        if (state->ip != 0) {
+            return FW_INTERFACE_ERR_INVALID;
+        }
+        return activate_interface(interface, &lease);
+    }
+    // REFRESH should only change dns or expiry
+    if (state->ip != lease.ip || state->subnet != lease.subnet || state->gateway != lease.gateway) {
+        return FW_INTERFACE_ERR_INVALID;
+    }
+    state->dns = lease.dns;
+    state->expiry = lease.expiry;
+    return FW_INTERFACE_ERR_OKAY;
+}
+
 microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
 {
+    for (uint8_t i = 0; i < router_config.num_interfaces; i++) {
+        const fw_interface_update_t *update = &router_config.interfaces[i].update;
+        if (update->enabled && ch == update->ch) {
+            fw_interface_err_t err = update_interface(i, msginfo);
+            microkit_mr_set(FW_INTERFACE_RET_ERR, err);
+            return microkit_msginfo_new(0, 1);
+        }
+    }
+    if (ch != router_config.webserver.routing_ch) {
+        microkit_mr_set(ROUTER_RET_ERR, ROUTING_ERR_INVALID_ROUTE);
+        return microkit_msginfo_new(0, 1);
+    }
+
     switch (microkit_msginfo_get_label(msginfo)) {
 
+    case FW_INTERFACE_STATUS: {
+        if (microkit_msginfo_get_count(msginfo) != FW_INTERFACE_STATUS_NUM_ARGS
+            || microkit_mr_get(FW_INTERFACE_STATUS_ARG_INTERFACE) >= router_config.num_interfaces) {
+            microkit_mr_set(FW_INTERFACE_RET_ERR, FW_INTERFACE_ERR_INVALID);
+            return microkit_msginfo_new(0, 1);
+        }
+        uint8_t interface = microkit_mr_get(FW_INTERFACE_STATUS_ARG_INTERFACE);
+        const interface_state_t *state = &interface_state[interface];
+        microkit_mr_set(FW_INTERFACE_RET_ERR, FW_INTERFACE_ERR_OKAY);
+        microkit_mr_set(FW_INTERFACE_RET_IP, state->ip);
+        microkit_mr_set(FW_INTERFACE_RET_SUBNET, state->subnet);
+        microkit_mr_set(FW_INTERFACE_RET_GATEWAY, state->gateway);
+        microkit_mr_set(FW_INTERFACE_RET_DNS, state->dns);
+        microkit_mr_set(FW_INTERFACE_RET_LEASE_EXPIRY, state->expiry);
+        return microkit_msginfo_new(0, FW_INTERFACE_NUM_RET);
+    }
     case ROUTER_ADD_ROUTE: {
         uint32_t ip = microkit_mr_get(ROUTER_ADD_ARG_IP);
         uint8_t subnet = microkit_mr_get(ROUTER_ADD_ARG_SUBNET);

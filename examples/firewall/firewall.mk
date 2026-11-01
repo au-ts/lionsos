@@ -57,18 +57,19 @@ FIREWALL_CONFIG_HEADERS := \
 	$(LIONSOS)/include/lions/firewall/filter.h \
 	$(LIONSOS)/include/lions/firewall/routing.h \
 	$(LIONSOS)/include/lions/firewall/dns.h \
+	$(LIONSOS)/include/lions/firewall/interface.h \
 	$(LIONSOS)/include/lions/firewall/config.h
 
 PYFW_CLASS_FILES := $(wildcard $(FIREWALL_SRC_DIR)/pyfw/*)
 
 IMAGES += arp_requester.elf arp_responder.elf routing.elf micropython.elf \
-		  dhcp_server.elf dns_server.elf \
+		  dhcp_client.elf dhcp_server.elf dns_server.elf \
 		  firewall_bridge.elf firewall_network_virt_rx.elf firewall_network_virt_tx.elf \
 		  timer_driver.elf serial_driver.elf serial_virt_tx.elf \
 		  icmp_filter.elf udp_filter.elf tcp_filter.elf icmp_module.elf \
 		  eth_driver0.elf eth_driver1.elf
 
-DEPS := $(IMAGES:.elf=.d) dhcp_protocol.d dns_protocol.d dns_local.d
+DEPS := $(IMAGES:.elf=.d) dhcp_protocol.d dhcp_client_protocol.d dns_protocol.d dns_local.d
 
 SYSTEM_FILE := firewall.system
 
@@ -123,6 +124,9 @@ arp_requester.elf: arp_requester.o libsddf_util.a
 	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
 
 arp_responder.elf: arp_responder.o libsddf_util.a
+	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
+
+dhcp_client.elf: dhcp_client.o dhcp_client_protocol.o dhcp_protocol.o
 	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
 
 dhcp_server.elf: dhcp_server.o dhcp_protocol.o

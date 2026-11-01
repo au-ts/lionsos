@@ -19,6 +19,7 @@ from config_structs import (
     FwMaxNetMatchRules,
     FwNetMatchRule,
     FwNetVirtRxConfig,
+    FwInterfaceUpdate,
     FwNetVirtTxConfig,
     SddfNetMaxClients,
 )
@@ -46,6 +47,8 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
         FwNetVirtRxConfig.__init__(
             self,
             interface=net_interface.index,
+            initial_up=not net_interface.include_dhcp_client,
+            update=FwInterfaceUpdate(enabled=False, ch=0),
             active_rules=[],
             free_clients=[],
         )
@@ -58,6 +61,7 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
         port: int = 0,
         tx: bool = False,
         dst_ip: int = 0,
+        no_ip: bool = False,
     ) -> None:
         assert self.active_rules is not None
         assert len(self.active_rules) < FwMaxNetMatchRules
@@ -103,6 +107,7 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
                 subtype=subtype,
                 port=port,
                 dst_ip=dst_ip,
+                no_ip=no_ip,
             )
         )
 

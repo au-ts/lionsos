@@ -19,6 +19,7 @@
 #include <lions/firewall/config.h>
 #include <lions/firewall/common.h>
 #include <lions/firewall/ethernet.h>
+#include <lions/firewall/queue.h>
 
 __attribute__((__section__(".net_client_config"))) net_client_config_t net_config;
 __attribute__((__section__(".serial_client_config"))) serial_client_config_t serial_config;
@@ -90,7 +91,7 @@ static void receive(void)
                 /* Check if it's a probe, ignore announcements */
                 if (arp_pkt->opcode == htons(ARP_ETH_OPCODE_REQUEST)) {
                     /* Check the destination IP address */
-                    if (arp_pkt->ipdst_addr == arp_config.ip) {
+                    if (arp_config.ip != 0 && arp_pkt->ipdst_addr == arp_config.ip) {
 
                         LOG_FIREWALL("ARP RESPONDER", "replying for ip %s on interface %u\n",
                                      ipaddr_to_string(arp_pkt->ipdst_addr, ip_addr_buf0), arp_config.interface);
@@ -149,4 +150,25 @@ void notified(microkit_channel ch)
     if (ch == net_config.rx.id) {
         receive();
     }
+}
+
+microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
+{
+    fw_interface_err_t err = FW_INTERFACE_ERR_INVALID;
+    if (arp_config.update.enabled && ch == arp_config.update.ch
+        && microkit_msginfo_get_label(msginfo) == FW_INTERFACE_UPDATE
+        && microkit_msginfo_get_count(msginfo) == FW_INTERFACE_UPDATE_NUM_ARGS
+        && microkit_mr_get(FW_INTERFACE_ARG_IP) <= UINT32_MAX) {
+        uint32_t ip = microkit_mr_get(FW_INTERFACE_ARG_IP);
+        arp_config.ip = 0;
+        bool returned = fw_net_rx_drain(&rx_queue);
+        arp_config.ip = ip;
+        if (returned && net_require_signal_free(&rx_queue)) {
+            net_cancel_signal_free(&rx_queue);
+            microkit_deferred_notify(net_config.rx.id);
+        }
+        err = FW_INTERFACE_ERR_OKAY;
+    }
+    microkit_mr_set(FW_INTERFACE_RET_ERR, err);
+    return microkit_msginfo_new(0, 1);
 }

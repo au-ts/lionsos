@@ -16,6 +16,7 @@
 #include <lions/firewall/filter.h>
 #include <lions/firewall/routing.h>
 #include <lions/firewall/common.h>
+#include <lions/firewall/interface.h>
 
 #define FW_MAX_INTERFACE_NAME_LEN 63
 #define FW_MAX_FW_CLIENTS 61
@@ -81,10 +82,14 @@ typedef struct fw_net_match_rule {
     uint16_t port;
     /* IPv4 destination address in wire byte order. Zero matches any address. */
     uint32_t dst_ip;
+    /* Allow rule while the interface has no address. */
+    bool no_ip;
 } fw_net_match_rule_t;
 
 typedef struct fw_net_virt_rx_config {
     uint8_t interface;
+    bool initial_up;
+    fw_interface_update_t update;
     /* Rules are evaluated in order. One client may have several rules. */
     fw_net_match_rule_t active_rules[FW_MAX_NET_MATCH_RULES];
     uint8_t num_active_rules;
@@ -103,6 +108,7 @@ typedef struct fw_arp_requester_config {
     uint8_t interface;
     uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
+    fw_interface_update_t update;
     fw_arp_connection_t arp_clients[FW_MAX_ARP_REQUESTER_CLIENTS];
     uint8_t num_arp_clients;
     uint8_t client_max_retries[FW_MAX_ARP_REQUESTER_CLIENTS];
@@ -114,7 +120,21 @@ typedef struct fw_arp_responder_config {
     uint8_t interface;
     uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
+    fw_interface_update_t update;
 } fw_arp_responder_config_t;
+
+typedef struct fw_dhcp_client_config {
+    uint8_t interface;
+    uint8_t mac_addr[MAC802_BYTES];
+    fw_arp_connection_t arp_queue;
+    uint8_t rx_ch;
+    uint8_t router_ch;
+    uint8_t arp_requester_ch;
+    uint8_t arp_responder_ch;
+    uint8_t icmp_ch;
+    uint8_t filter_chs[FW_MAX_FILTERS];
+    uint8_t num_filter_chs;
+} fw_dhcp_client_config_t;
 
 typedef struct fw_dhcp_server_config {
     uint8_t interface;
@@ -164,6 +184,9 @@ typedef struct fw_router_interface {
     uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
     uint32_t subnet;
+    /* DHCP interfaces start with IP/subnet zeroed and no connected route. */
+    bool dhcp_client;
+    fw_interface_update_t update;
     fw_connection_resource_t rx_free;
     fw_connection_resource_t tx_active;
     region_resource_t data;
@@ -191,6 +214,7 @@ typedef struct fw_icmp_module_interface_config {
     uint8_t mac_addr[MAC802_BYTES];
     /* IP address of interface */
     uint32_t ip;
+    fw_interface_update_t update;
     fw_connection_resource_t filters[FW_MAX_FILTERS];
     uint8_t num_filters;
 } fw_icmp_module_interface_config_t;
@@ -211,6 +235,7 @@ typedef struct fw_webserver_filter_config {
 
 typedef struct fw_filter_config {
     uint8_t interface;
+    fw_interface_update_t update;
     fw_connection_resource_t router;
     region_resource_t internal_instances;
     region_resource_t external_instances[FW_MAX_INTERFACES];
@@ -226,6 +251,8 @@ typedef struct fw_filter_config {
 typedef struct fw_webserver_interface_config {
     uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
+    uint8_t subnet;
+    bool dhcp_client;
     char name[FW_MAX_INTERFACE_NAME_LEN + 1];
     fw_webserver_filter_config_t filters[FW_MAX_FILTERS];
     uint8_t num_filters;

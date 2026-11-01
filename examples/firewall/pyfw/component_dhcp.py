@@ -1,14 +1,80 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
-from config_structs import FwDhcpServerConfig, Mac802Bytes, RegionResource
-from pyfw.constants import (
-    dhcp_lease_buffer,
-    dhcp_lease_region,
-    BuildConstants,
+from config_structs import (
+    FwDhcpClientConfig,
+    FwDhcpServerConfig,
+    FwInterfaceUpdate,
+    Mac802Bytes,
+    RegionResource,
 )
+from sdfgen import SystemDescription
+
 from pyfw.component_base import Component
 from pyfw.component_net_interface import NetworkInterface
+from pyfw.constants import (
+    BuildConstants,
+    dhcp_lease_buffer,
+    dhcp_lease_region,
+)
 from pyfw.specs import FirewallMemoryRegion
+
+
+class DhcpClient(Component, FwDhcpClientConfig):
+    def __init__(
+        self, net_interface: NetworkInterface, priority: int, budget: int = 20000
+    ) -> None:
+        super().__init__(
+            f"dhcp_client{net_interface.index}",
+            f"dhcp_client{net_interface.index}.elf",
+            priority,
+            budget,
+        )
+        FwDhcpClientConfig.__init__(
+            self,
+            interface=net_interface.index,
+            mac_addr=net_interface.mac_list,
+            arp_queue=None,
+            rx_ch=None,
+            router_ch=None,
+            arp_requester_ch=None,
+            arp_responder_ch=None,
+            icmp_ch=None,
+            filter_chs=[],
+        )
+
+    def connect_update(self, recipient: Component, update: FwInterfaceUpdate) -> int:
+        """Give the DHCP client PPC access to antother PD"""
+        assert (
+            self.priority < recipient.priority
+        ), f"{self.name} must have lower priority than {recipient.name}"
+        ch = SystemDescription.Channel(
+            self.pd,
+            recipient.pd,
+            pp_a=True,
+            notify_a=False,
+            notify_b=False,
+        )
+        BuildConstants.sdf().add_channel(ch)
+        update.enabled = True
+        update.ch = ch.pd_b_id
+        return ch.pd_a_id
+
+    def finalise_config(self) -> None:
+        assert self.mac_addr is not None and len(self.mac_addr) == Mac802Bytes
+        assert self.arp_queue is not None
+        assert all(
+            ch is not None
+            for ch in (
+                self.rx_ch,
+                self.router_ch,
+                self.arp_requester_ch,
+                self.arp_responder_ch,
+                self.icmp_ch,
+            )
+        )
+        assert (
+            self.filter_chs is not None and len(self.filter_chs) == 3
+        )  # TCP, UDP, ICMP
 
 
 class DhcpServer(Component, FwDhcpServerConfig):

@@ -32,12 +32,19 @@ class Webserver(Component, FwWebserverConfig):
         )
 
         # Create per-interface resources
+        assert not BuildConstants.interfaces()[
+            BuildConstants.webserver_tx_interface_idx()
+        ].include_dhcp_client, (
+            "The webserver tx interface requires a static address"
+        )
         self._interfaces: list[FwWebserverInterfaceConfig] = []
         for iface in BuildConstants.interfaces():
             self._interfaces.append(
                 FwWebserverInterfaceConfig(
                     mac_addr=iface.mac_list,
                     ip=iface.ip_int,
+                    subnet=iface.subnet_bits or 0,
+                    dhcp_client=iface.include_dhcp_client,
                     name=iface.name,
                     filters=[],
                     data=None,
@@ -62,7 +69,6 @@ class Webserver(Component, FwWebserverConfig):
         assert self.interfaces is not None and len(self.interfaces) == len(BuildConstants.interfaces())
         for iface in self.interfaces:
             assert iface.mac_addr is not None and len(iface.mac_addr) == Mac802Bytes
-            assert iface.ip is not None and iface.ip != 0
             assert iface.name is not None and iface.name != ""
             assert iface.filters is not None and len(iface.filters) == len(supported_protocols)
             assert iface.lease_table is not None

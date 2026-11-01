@@ -28,6 +28,8 @@ net_queue_handle_t rx_queue_clients[SDDF_NET_MAX_CLIENTS];
 
 fw_queue_t fw_free_clients[FW_MAX_FW_CLIENTS];
 
+static bool interface_up;
+
 /* Boolean to indicate whether a packet has been enqueued into the driver's free queue during notification handling */
 static bool notify_drv;
 
@@ -76,6 +78,9 @@ static int get_protocol_match(uintptr_t pkt, uint16_t len)
 
     for (uint8_t i = 0; i < fw_config.num_active_rules; i++) {
         const fw_net_match_rule_t *rule = &fw_config.active_rules[i];
+        if (!interface_up && !rule->no_ip) {
+            continue;
+        }
         if (rule->ethtype != ethtype || rule->subtype != subtype) {
             continue;
         }
@@ -236,9 +241,31 @@ void notified(microkit_channel ch)
     rx_provide();
 }
 
+microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
+{
+    fw_interface_err_t err = FW_INTERFACE_ERR_INVALID;
+    if (fw_config.update.enabled && ch == fw_config.update.ch && microkit_msginfo_get_count(msginfo) == 0) {
+        switch (microkit_msginfo_get_label(msginfo)) {
+        case FW_INTERFACE_QUIESCE:
+            interface_up = false;
+            rx_return();
+            rx_provide();
+            err = FW_INTERFACE_ERR_OKAY;
+            break;
+        case FW_INTERFACE_ACTIVATE:
+            interface_up = true;
+            err = FW_INTERFACE_ERR_OKAY;
+            break;
+        }
+    }
+    microkit_mr_set(FW_INTERFACE_RET_ERR, err);
+    return microkit_msginfo_new(0, 1);
+}
+
 void init(void)
 {
     assert(net_config_check_magic((void *)&config));
+    interface_up = fw_config.initial_up;
 
     /* Set up driver queues */
     net_queue_init(&rx_queue_drv, config.driver.free_queue.vaddr, config.driver.active_queue.vaddr,
