@@ -125,12 +125,16 @@ interfaces = [
         ip="192.168.50.1",
         subnet_bits=24,
         include_dhcp_server=True,
+        include_wifi=True,
         dhcp_pool_start="192.168.50.100",
         dhcp_pool_size=100,
         include_dns_server=True,
         dns_upstream="1.1.1.1",
     ),
 ]
+
+# Locally administered MAC of the guest's virtio-net interface
+wifi_vm_mac = (0x02, 0x01, 0xC0, 0x39, 0xD5, 0x11)
 
 # Currently the webserver can only transmit out interface 1
 webserver_tx_interface_idx = 1

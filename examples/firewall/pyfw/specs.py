@@ -18,6 +18,14 @@ MemoryRegion = SystemDescription.MemoryRegion
 Map = SystemDescription.Map
 Channel = SystemDescription.Channel
 
+
+def map_region(mr: MemoryRegion, pd: ProtectionDomain, perms: str = "rw") -> RegionResource:
+    """Map an existing MR into a PD."""
+    mapping = Map(mr, pd.get_map_vaddr(mr), perms=perms)
+    pd.add_map(mapping)
+    return RegionResource(vaddr=mapping.vaddr, size=mr.size)
+
+
 class FirewallMemoryRegion:
     """Unified memory region: create MR, add to SDF, map into PDs."""
 
@@ -29,17 +37,12 @@ class FirewallMemoryRegion:
 
     def map(self, pd, perms="rw") -> RegionResource:
         """Map the MR into pd with given perms. Returns RegionResource."""
-        pd_map = Map(self.mr, pd.get_map_vaddr(self.mr), perms=perms)
-        pd.add_map(pd_map)
-        return RegionResource(vaddr=pd_map.vaddr, size=self.size)
+        return map_region(self.mr, pd, perms)
 
     def map_device(self, pd, perms="rw") -> DeviceRegionResource:
         """Map the physical MR into pd with given perms. Returns DeviceRegionResource."""
         assert self.physical
-        pd_map = Map(self.mr, pd.get_map_vaddr(self.mr), perms=perms)
-        pd.add_map(pd_map)
-        region_resource = RegionResource(vaddr=pd_map.vaddr, size=self.size)
-        return DeviceRegionResource(region=region_resource, io_addr=self.mr.paddr)
+        return DeviceRegionResource(region=self.map(pd, perms), io_addr=self.mr.paddr)
 
 
 class NetworkDevice:

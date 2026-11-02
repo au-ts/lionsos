@@ -28,6 +28,7 @@ class FirewallInterface(NetworkInterface):
             subnet_bits=network_interface.subnet_bits,
             include_dhcp_server=network_interface.include_dhcp_server,
             include_dhcp_client=network_interface.include_dhcp_client,
+            include_wifi=network_interface.include_wifi,
             dhcp_pool_start=network_interface.dhcp_pool_start,
             dhcp_pool_size=network_interface.dhcp_pool_size,
             dhcp_dns=network_interface.dhcp_dns,

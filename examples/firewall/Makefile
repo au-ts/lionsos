@@ -5,7 +5,9 @@
 #
 
 ifeq ($(strip $(MICROKIT_SDK)),)
+ifneq ($(MAKECMDGOALS),wifi-vm-linux)
 $(error MICROKIT_SDK must be specified)
+endif
 endif
 override MICROKIT_SDK:=$(abspath ${MICROKIT_SDK})
 
@@ -20,8 +22,14 @@ REPORT_FILE := $(BUILD_DIR)/report.txt
 
 all: ${IMAGE_FILE}
 
+wifi-vm-linux:
+	${MAKE} -C $(FIREWALL_SRC_DIR)/wifi_vm/linux BUILD_DIR=$(FIREWALL_SRC_DIR)/wifi_vm/linux/build
+
+.PHONY: wifi-vm-linux
+
 clean clobber qemu ${IMAGE_FILE}: ${BUILD_DIR}/Makefile FORCE
-	${MAKE} -C ${BUILD_DIR} MICROKIT_SDK=${MICROKIT_SDK} $(notdir $@)
+	${MAKE} -C ${BUILD_DIR} MICROKIT_SDK=${MICROKIT_SDK} \
+		$(if $(WIFI_VM_IMAGES_DIR),WIFI_VM_IMAGES_DIR=$(abspath $(WIFI_VM_IMAGES_DIR))) $(notdir $@)
 
 ${BUILD_DIR}/Makefile: firewall.mk Makefile
 	mkdir -p ${BUILD_DIR}

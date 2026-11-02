@@ -37,6 +37,7 @@ class NetworkInterface:
     subnet_bits: int | None = None
     include_dhcp_server: bool = False
     include_dhcp_client: bool = False
+    include_wifi: bool = False
     dhcp_pool_start: str | None = None
     dhcp_pool_size: int = 0
     dhcp_dns: str | None = None

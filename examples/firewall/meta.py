@@ -26,6 +26,8 @@ from pyfw.component_net_virt import NetVirtRx, NetVirtTx
 from pyfw.component_port import FirewallPort
 from pyfw.component_router import Router
 from pyfw.component_webserver import Webserver
+from pyfw.component_wifi_link import WifiLink
+from pyfw.component_wifi_vm import WifiVm
 from pyfw.constants import (
     BuildConstants,
     BOARDS,
@@ -50,7 +52,7 @@ SDF_Channel = SystemDescription.Channel
 
 fw_interfaces: List[FirewallInterface] = []
 
-def generate(sdf_file: str, dtb: DeviceTree) -> None:
+def generate(sdf_file: str, dtb: DeviceTree, wifi_vm_dtb: DeviceTree | None = None) -> None:
     clock_controller = None
     if board.clock_controller is not None:
         paddr, size = board.clock_controller
@@ -59,10 +61,16 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
         )
         BuildConstants.sdf().add_mr(clock_controller)
 
+    wifi_enabled = wifi_vm_dtb is not None
+    if wifi_enabled:
+        assert sum(iface.include_wifi for iface in BuildConstants.interfaces()) == 1, \
+            "The WiFi VM requires exactly one interface with include_wifi=True"
+
     used_ports = set()
     for net_iface in BuildConstants.interfaces():
+        num_ports = len(net_iface.ports) + (wifi_enabled and net_iface.include_wifi)
         assert (
-            1 <= len(net_iface.ports) <= FwBridgeMaxPorts
+            1 <= num_ports <= FwBridgeMaxPorts
         ), f"Interface {net_iface.name} must have between 1 and {FwBridgeMaxPorts} ports"
         for idx in net_iface.ports:
             assert (
@@ -73,6 +81,8 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
             ), f"Ethernet port {idx} is assigned more than once"
             used_ports.add(idx)
 
+    wifi_link = None
+    wifi_iface = None
     # Create interfaces and component classes
     for net_iface in BuildConstants.interfaces():
         iface = FirewallInterface(net_iface)
@@ -142,7 +152,6 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
                 driver, board.ethernet_rx_trailer_bytes[board_index]
             )
             port = FirewallPort(
-                board_ethernet_idx=board_index,
                 driver=driver,
                 out_dir=f"{iface.out_dir}/port{port_index}",
                 driver_config=NetDriverConfig(
@@ -151,6 +160,21 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
                     virt_tx=driver_tx,
                 ),
                 device_system=device_system,
+            )
+            iface.fw_ports.append(port)
+            if not path.isdir(port.out_dir):
+                assert subprocess.run(["mkdir", port.out_dir]).returncode == 0
+
+        if wifi_enabled and iface.include_wifi:
+            wifi_iface = iface
+            wifi_link = WifiLink(iface.priorities.ethernet_driver)
+            driver_rx, driver_tx = iface.bridge.connect_port(wifi_link.pd, rx_trailer_bytes=0)
+            port = FirewallPort(
+                driver=wifi_link.pd,
+                out_dir=f"{iface.out_dir}/port{len(iface.ports)}",
+                driver_config=NetDriverConfig(
+                    magic="sDDF\x05", virt_rx=driver_rx, virt_tx=driver_tx,
+                ),
             )
             iface.fw_ports.append(port)
             if not path.isdir(port.out_dir):
@@ -187,6 +211,13 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
     serial_system.add_client(webserver.pd)
     serial_system.add_client(icmp_module.pd)
 
+    wifi_vm = None
+    if wifi_vm_dtb is not None:
+        assert clock_controller is not None
+        wifi_vm = WifiVm(
+            wifi_vm_dtb, serial_system, host_dtb=dtb, clock_controller=clock_controller
+        )
+
     # Register all PDs to the sdf
     register_pds(timer_driver, serial_driver, serial_virt_tx, router, webserver, icmp_module)
 
@@ -209,8 +240,13 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
             # No issue with mapping the interface's own Rx region again (bridge map function ignores duplicate mappings)
             iface.bridge.map_data(source.rx_dma_region.mr)
 
+    if wifi_link is not None:
+        wifi_link.connect_vmm(wifi_vm.pd, wifi_iface.bridge.data_mrs, obj_copy)
+
     assert serial_system.connect()
     assert serial_system.serialise_config(BuildConstants.output_dir())
+    if wifi_vm is not None:
+        wifi_vm.connect(obj_copy)
     assert timer_system.connect()
     assert timer_system.serialise_config(BuildConstants.output_dir())
 
@@ -219,12 +255,13 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
 
     for iface in fw_interfaces:
         for port in iface.fw_ports:
-            update_elf_section(
-                obj_copy,
-                port.driver.program_image,
-                "device_resources",
-                f"{port.out_dir}/{port.driver.name}_device_resources.data",
-            )
+            if port.device_system is not None:
+                update_elf_section(
+                    obj_copy,
+                    port.driver.program_image,
+                    "device_resources",
+                    f"{port.out_dir}/{port.driver.name}_device_resources.data",
+                )
             update_elf_section(
                 obj_copy,
                 port.driver.program_image,
@@ -243,6 +280,7 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
         # Note that interfaces must be passed in the same order as the interface .connect() loop above
         devices = [
             port.device_system for iface in fw_interfaces for port in iface.fw_ports
+            if port.device_system is not None
         ]
         f.write(render_system([iface.net_system for iface in fw_interfaces], devices))
 
@@ -541,6 +579,7 @@ if __name__ == "__main__":
     parser.add_argument("--objcopy", required=True)
     parser.add_argument("--objdump", required=True)
     parser.add_argument("--num_interfaces", required=True)
+    parser.add_argument("--wifi-vm-dtb")
     args = parser.parse_args()
 
     board = next(filter(lambda b: b.name == args.board, BOARDS))
@@ -557,6 +596,13 @@ if __name__ == "__main__":
     with open(args.dtb, "rb") as f:
         dtb = DeviceTree(f.read())
 
+    wifi_vm_dtb = None
+    if args.wifi_vm_dtb is not None:
+        if board.name != "rock3b":
+            parser.error("--wifi-vm-dtb requires --board rock3b")
+        with open(args.wifi_vm_dtb, "rb") as f:
+            wifi_vm_dtb = DeviceTree(f.read())
+
     resolve_region_sizes()
 
-    generate(args.sdf, dtb)
+    generate(args.sdf, dtb, wifi_vm_dtb)

@@ -62,6 +62,22 @@ typedef struct fw_bridge_config {
     uint8_t num_ports;
 } fw_bridge_config_t;
 
+/* The bridge uses DMA addresses. virtio-net uses offsets into the VMM's mappings. */
+typedef struct fw_wifi_pool {
+    uint64_t io_addr;
+    uint64_t vmm_offset;
+    uint64_t size;
+} fw_wifi_pool_t;
+
+typedef struct fw_wifi_link_config {
+    net_connection_resource_t vmm_rx;
+    net_connection_resource_t vmm_tx;
+    /* Pool zero is the LAN Rx pool, the only pool writable by the VMM. */
+    fw_wifi_pool_t pools[FW_MAX_INTERFACES + SDDF_NET_MAX_CLIENTS];
+    uint8_t num_pools;
+    region_resource_t stats;
+} fw_wifi_link_config_t;
+
 typedef struct fw_net_virt_tx_config {
     uint8_t interface;
     fw_connection_resource_t active_clients[FW_MAX_FW_CLIENTS];

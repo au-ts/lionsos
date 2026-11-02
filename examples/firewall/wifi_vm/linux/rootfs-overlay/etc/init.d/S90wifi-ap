@@ -1,0 +1,40 @@
+#!/bin/sh
+# Copyright 2026, UNSW
+# SPDX-License-Identifier: BSD-2-Clause
+
+set -eu
+
+stop() {
+    start-stop-daemon --stop --quiet --pidfile /run/hostapd.pid --exec /usr/sbin/hostapd || true
+    ip link set wlan0 down 2>/dev/null || true
+    ip link set eth0 down 2>/dev/null || true
+    ip link delete br-wifi 2>/dev/null || true
+    rm -f /run/hostapd.pid
+}
+
+case "$1" in
+    start) ;;
+    stop) stop; exit 0 ;;
+    *) exit 0 ;;
+esac
+
+# The radio can still be loading firmware when init starts.
+tries=30
+until [ -e /sys/class/net/wlan0/phy80211 ] && [ -e /sys/class/net/eth0 ]; do
+    if [ "$tries" -eq 0 ]; then
+        echo "Timed out waiting for wlan0 and eth0" >&2
+        exit 1
+    fi
+    tries=$((tries - 1))
+    sleep 1
+done
+
+rfkill unblock wifi
+ip link add br-wifi type bridge
+trap stop EXIT
+ip link set br-wifi address "$(cat /sys/class/net/eth0/address)"
+ip link set eth0 master br-wifi up
+ip link set br-wifi up
+
+hostapd -B -P /run/hostapd.pid -f /run/hostapd.log /etc/hostapd.conf
+trap - EXIT

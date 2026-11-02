@@ -14,7 +14,7 @@ from config_structs import (
 from pyfw.component_base import Component
 from pyfw.component_net_interface import NetworkInterface
 from pyfw.constants import BuildConstants, dma_buffer_queue, sddf_net_queue_region
-from pyfw.specs import FirewallMemoryRegion, TrackedNet
+from pyfw.specs import FirewallMemoryRegion, TrackedNet, map_region
 from sdfgen import SystemDescription
 
 
@@ -35,6 +35,8 @@ class Bridge(Component, FwBridgeConfig):
             self,
             mac_addr=net_interface.mac_list,
         )
+        # Keep the packet pools in data_regions order so the VMM can map them too.
+        self.data_mrs: list[SystemDescription.MemoryRegion] = []
 
     def connect_port(
         self, driver: SystemDescription.ProtectionDomain, rx_trailer_bytes: int
@@ -65,14 +67,13 @@ class Bridge(Component, FwBridgeConfig):
             return
         assert len(self.data_regions) < FwMaxInterfaces + SddfNetMaxClients
 
-        mapping = SystemDescription.Map(mr, self.pd.get_map_vaddr(mr), perms="r")
-        self.pd.add_map(mapping)
         self.data_regions.append(
             DeviceRegionResource(
-                region=RegionResource(vaddr=mapping.vaddr, size=mr.size),
+                region=map_region(mr, self.pd, "r"),
                 io_addr=io_addr,
             )
         )
+        self.data_mrs.append(mr)
 
     def finalise_config(self) -> None:
         pass

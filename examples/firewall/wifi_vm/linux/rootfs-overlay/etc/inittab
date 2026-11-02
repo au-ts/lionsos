@@ -1,0 +1,14 @@
+# Copyright 2026, UNSW
+# SPDX-License-Identifier: BSD-2-Clause
+
+::sysinit:/bin/mount -t proc proc /proc
+::sysinit:/bin/mount -t sysfs sysfs /sys
+# Buildroot's /init mounts devtmpfs before starting BusyBox init.
+::sysinit:/bin/mkdir -p /dev/pts /dev/shm /run
+::sysinit:/bin/mount -t devpts devpts /dev/pts
+::sysinit:/bin/mount -t tmpfs tmpfs /dev/shm
+::sysinit:/bin/mount -t tmpfs tmpfs /run
+::sysinit:/etc/init.d/rcS
+::shutdown:/etc/init.d/rcK
+::shutdown:/bin/umount -a -r
+::restart:/sbin/init

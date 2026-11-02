@@ -7,6 +7,7 @@
 # This makefile will be copied into the Build directory and used from there.
 #
 SDDF := $(LIONSOS)/dep/sddf
+LIBVMM := $(LIONSOS)/dep/libvmm
 LWIP := $(SDDF)/network/ipstacks/lwip/src
 LIBMICROKITCO_PATH := $(LIONSOS)/dep/libmicrokitco
 TOOLCHAIN ?= clang
@@ -17,11 +18,40 @@ SUPPORTED_BOARDS := \
 
 IMAGE_FILE := firewall.img
 REPORT_FILE := report.txt
+WIFI_VM ?= 0
+WIFI_VM_DIR := $(FIREWALL_SRC_DIR)/wifi_vm
+WIFI_VM_IMAGES_DIR ?= $(WIFI_VM_DIR)/linux/build/images
+WIFI_VM_IMAGES_DIR := $(abspath $(WIFI_VM_IMAGES_DIR))
+
+ifneq ($(WIFI_VM),0)
+ifneq ($(WIFI_VM),1)
+$(error WIFI_VM must be 0 or 1)
+endif
+ifneq ($(MICROKIT_BOARD),rock3b)
+$(error WIFI_VM=1 requires MICROKIT_BOARD=rock3b)
+endif
+endif
+
+CHECK_WIFI_VM_FLAGS := .wifi_vm_flags-$(shell echo -- $(WIFI_VM) $(WIFI_VM_IMAGES_DIR) | shasum | sed 's/ *-//g')
 
 all: $(IMAGE_FILE)
+
+$(CHECK_WIFI_VM_FLAGS):
+	rm -f .wifi_vm_flags-*
+	touch $@
+
 # Board snippets include driver rules, which need the libc header dependency.
 SDDF_LIBC_INCLUDE := $(abspath libc/include)
+ifeq ($(WIFI_VM),1)
+# libvmm includes the sDDF board and component makefiles itself.
+CFLAGS += -I$(LIBVMM)/include
+LIBVMM_LIBC_INCLUDE := $(SDDF_LIBC_INCLUDE)
+include $(LIBVMM)/vmm.mk
+# vmm.mk derives this after its transitive includes, so restore the source path.
+LIBVMM_DIR := $(LIBVMM)
+else
 include ${SDDF}/tools/make/board/common.mk
+endif
 ETH_DRIV0 := ${ETH_DRIV}
 ETH_DRIV1 := ${ETH_DRIV_1}
 
@@ -61,7 +91,11 @@ IMAGES += arp_requester.elf arp_responder.elf routing.elf micropython.elf \
 		  icmp_filter.elf udp_filter.elf tcp_filter.elf icmp_module.elf \
 		  eth_driver0.elf eth_driver1.elf
 
-DEPS := $(IMAGES:.elf=.d) dhcp_protocol.d dhcp_client_protocol.d dns_protocol.d dns_local.d
+ifeq ($(WIFI_VM),1)
+include $(FIREWALL_SRC_DIR)/wifi_vm.mk
+endif
+
+DEPS := $(IMAGES:.elf=.d) dhcp_protocol.d dhcp_client_protocol.d dns_protocol.d dns_local.d $(WIFI_VM_DEPS)
 
 SYSTEM_FILE := firewall.system
 
@@ -129,7 +163,9 @@ SDDF_MAKEFILES := $(SDDF)/util/util.mk \
 		  ${SDDF}/network/lib_sddf_lwip/lib_sddf_lwip.mk \
 		  $(SDDF)/serial/components/serial_components.mk
 
+ifeq ($(WIFI_VM),0)
 include $(SDDF_MAKEFILES)
+endif
 include $(FIREWALL_NET_COMPONENTS)/firewall_network_components.mk
 
 LIBMICROKITCO_LIBC_INCLUDE := $(LIONS_LIBC)/include
@@ -140,12 +176,12 @@ $(PYFW_GENERATED_CONFIG): $(SDFGEN_HELPER) $(FIREWALL_CONFIG_HEADERS)
 		--configs "$(FIREWALL_CONFIG_HEADERS)" \
 		--output $@
 
-$(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB) $(CHECK_FLAGS_BOARD_HASH) $(PYFW_GENERATED_CONFIG) $(PYFW_CLASS_FILES)
+$(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB) $(WIFI_VM_DTB) $(CHECK_FLAGS_BOARD_HASH) $(CHECK_WIFI_VM_FLAGS) $(PYFW_GENERATED_CONFIG) $(PYFW_CLASS_FILES)
 	PYTHONPATH=$(BUILD_DIR):$(FIREWALL_SRC_DIR):${SDDF}/tools/meta:$$PYTHONPATH $(PYTHON) $(METAPROGRAM) \
 		--sddf $(SDDF) --board $(MICROKIT_BOARD) \
 		--dtb $(DTB) --output . --sdf $(SYSTEM_FILE) \
 		--objcopy $(OBJCOPY) --objdump $(OBJDUMP) \
-		--num_interfaces 2
+		--num_interfaces 2 $(WIFI_VM_META_ARGS)
 
 # Serial configs
 	$(OBJCOPY) --update-section .device_resources=serial_driver_device_resources.data serial_driver.elf
