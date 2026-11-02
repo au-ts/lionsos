@@ -92,7 +92,6 @@ static bridge_buffer_state_t *get_buffer_state(const buffer_location_t *location
 typedef struct bridge_rx_destinations {
     bool ports[FW_BRIDGE_MAX_PORTS];
     bool deliver_local;
-    uint16_t tx_len;
 } bridge_rx_destinations_t;
 
 static bool is_multicast(const uint8_t mac[MAC802_BYTES])
@@ -109,44 +108,10 @@ static bool is_bridge_control(const uint8_t mac[MAC802_BYTES])
 // Take packets from drivers before they are sent to the Rx virtualiser and work out
 // where they should be sent. Returns false if the frame should be dropped.
 // Does not do any forwarding or modify the buffer in any way.
-static bool rx_select_destinations(uint8_t ingress_port, const net_buff_desc_t *buffer,
-                                   bridge_rx_destinations_t *destinations)
+static bool rx_select_destinations(uint8_t ingress_port, uintptr_t pkt_vaddr, bridge_rx_destinations_t *destinations)
 {
     *destinations = (bridge_rx_destinations_t) { 0 };
-    assert(ingress_port < config.num_ports);
-
-    // TODO: Pass through the location, we should know it!!
-    buffer_location_t location;
-    if (!get_buffer_location(buffer, &location) || location.region != 0 || location.slot >= local_rx.capacity) {
-        return false;
-    }
-
-    uint16_t frame_len = buffer->len;
-// TODO: I think I need this but should it be here and Rx virt?
-#if !defined(CONFIG_PLAT_QEMU_ARM_VIRT)
-    // Match Rx virt's trailer handling, but keep the original length for local delivery.
-    if (frame_len < 4) {
-        return false;
-    }
-    frame_len -= 4;
-#endif
-    if (frame_len < ETH_HDR_LEN) {
-        return false;
-    }
-
-    // TODO: Copied from Rx virt, do we remove the other one?
-    // Cache invalidate after DMA write, so we don't read stale data.
-    // This must be performed after the DMA write to avoid reading
-    // data that was speculatively fetched before the DMA write.
-    //
-    // We would invalidate if it worked in usermode. Alas, it
-    // does not -- see [1]. The fastest operation that works is a
-    // usermode CleanInvalidate (faster than a Invalidate via syscall).
-    //
-    // [1]: https://developer.arm.com/documentation/ddi0595/2021-06/AArch64-Instructions/DC-IVAC--Data-or-unified-Cache-line-Invalidate-by-VA-to-PoC
-    cache_clean_and_invalidate(location.vaddr, location.vaddr + buffer->len);
-
-    const eth_hdr_t *eth = (const eth_hdr_t *)location.vaddr;
+    const eth_hdr_t *eth = (const eth_hdr_t *)pkt_vaddr;
     const uint8_t zero_mac[MAC802_BYTES] = { 0 };
 
     // Drop frames with an invalid source address (multicast, all zero, or our own MAC)
@@ -163,7 +128,6 @@ static bool rx_select_destinations(uint8_t ingress_port, const net_buff_desc_t *
 
     // No need to check learn succeeded here (we can still send, just less efficient)
     fw_fdb_learn(entries, eth->ethsrc_addr, ingress_port);
-    destinations->tx_len = frame_len;
 
     // Check if the destination is our own mac address, no need to forward, just send to the Rx virtualiser
     if (memcmp(eth->ethdst_addr, config.mac_addr, MAC802_BYTES) == 0) {
@@ -396,6 +360,7 @@ static void rx_return(void)
     bool notify_ports[FW_BRIDGE_MAX_PORTS] = { false };
 
     for (uint8_t ingress = 0; ingress < config.num_ports; ingress++) {
+        uint8_t trailer_bytes = config.ports[ingress].rx_trailer_bytes;
         while (true) {
             while (!net_queue_empty_active(&rx_ports[ingress])) {
                 net_buff_desc_t buffer;
@@ -416,6 +381,11 @@ static void rx_return(void)
                 // Extra sanity check here that the slot was assigned to this port
                 assert(location.slot % config.num_ports == ingress);
 
+                bool valid_length = buffer.len <= NET_BUFFER_SIZE && buffer.len >= ETH_HDR_LEN + trailer_bytes;
+                if (valid_length) {
+                    buffer.len -= trailer_bytes;
+                }
+
                 bridge_buffer_state_t *state = get_buffer_state(&location);
                 assert(state->origin == BUFFER_IDLE && state->tx_pending == 0);
                 *state = (bridge_buffer_state_t) {
@@ -423,15 +393,26 @@ static void rx_return(void)
                     .origin = BUFFER_PHYSICAL_RX,
                 };
 
-                bridge_rx_destinations_t destinations;
-                if (rx_select_destinations(ingress, &buffer, &destinations)) {
-                    state->deliver_local = destinations.deliver_local;
-                    net_buff_desc_t outgoing = buffer;
-                    outgoing.len = destinations.tx_len;
+                if (valid_length) {
+                    // Cache invalidate after DMA write, so we don't read stale data.
+                    // This must be performed after the DMA write to avoid reading
+                    // data that was speculatively fetched before the DMA write.
+                    //
+                    // We would invalidate if it worked in usermode. Alas, it
+                    // does not -- see [1]. The fastest operation that works is a
+                    // usermode CleanInvalidate (faster than a Invalidate via syscall).
+                    //
+                    // [1]: https://developer.arm.com/documentation/ddi0595/2021-06/AArch64-Instructions/DC-IVAC--Data-or-unified-Cache-line-Invalidate-by-VA-to-PoC
+                    cache_clean_and_invalidate(location.vaddr, location.vaddr + buffer.len);
 
-                    for (uint8_t port = 0; port < config.num_ports; port++) {
-                        if (destinations.ports[port] && tx_enqueue(port, outgoing, state)) {
-                            notify_ports[port] = true;
+                    bridge_rx_destinations_t destinations;
+                    if (rx_select_destinations(ingress, location.vaddr, &destinations)) {
+                        state->deliver_local = destinations.deliver_local;
+
+                        for (uint8_t port = 0; port < config.num_ports; port++) {
+                            if (destinations.ports[port] && tx_enqueue(port, buffer, state)) {
+                                notify_ports[port] = true;
+                            }
                         }
                     }
                 }

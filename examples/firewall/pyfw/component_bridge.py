@@ -37,7 +37,7 @@ class Bridge(Component, FwBridgeConfig):
         )
 
     def connect_port(
-        self, driver: SystemDescription.ProtectionDomain
+        self, driver: SystemDescription.ProtectionDomain, rx_trailer_bytes: int
     ) -> tuple[NetConnectionResource, NetConnectionResource]:
         assert self.ports is not None
         assert len(self.ports) < FwBridgeMaxPorts
@@ -45,7 +45,7 @@ class Bridge(Component, FwBridgeConfig):
         driver_rx, bridge_rx = connect_queues(f"{driver.name}_rx", driver, self.pd)
         driver_tx, bridge_tx = connect_queues(f"{driver.name}_tx", driver, self.pd)
 
-        self.ports.append(FwBridgePort(rx=bridge_rx, tx=bridge_tx))
+        self.ports.append(FwBridgePort(rx=bridge_rx, tx=bridge_tx, rx_trailer_bytes=rx_trailer_bytes))
 
         return driver_rx, driver_tx
 

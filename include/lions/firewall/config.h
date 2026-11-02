@@ -46,6 +46,8 @@ typedef struct fw_data_connection_resource {
 typedef struct fw_bridge_port {
     net_connection_resource_t rx;
     net_connection_resource_t tx;
+    /* Trailing bytes included in driver Rx lengths, such as the Ethernet FCS */
+    uint8_t rx_trailer_bytes;
 } fw_bridge_port_t;
 
 typedef struct fw_bridge_config {

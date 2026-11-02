@@ -22,7 +22,8 @@ BOARDS = [
         paddr_top=0x6_0000_000,
         serial="pl011@9000000",
         timer="timer",
-        ethernet=("virtio_mmio@a003e00", "virtio_mmio@a003c00", "virtio_mmio@a003a00", "virtio_mmio@a003800")
+        ethernet=("virtio_mmio@a003e00", "virtio_mmio@a003c00", "virtio_mmio@a003a00", "virtio_mmio@a003800"),
+        ethernet_rx_trailer_bytes=(0, 0, 0, 0),
     ),
     Board(
         name="imx8mp_iotgate",
@@ -30,9 +31,24 @@ BOARDS = [
         paddr_top=0x70_000_000,
         serial="soc@0/bus@30800000/serial@30890000",
         timer="soc@0/bus@30000000/timer@302d0000",
-        ethernet=("soc@0/bus@30800000/ethernet@30bf0000", "soc@0/bus@30800000/ethernet@30be0000")
+        ethernet=("soc@0/bus@30800000/ethernet@30bf0000", "soc@0/bus@30800000/ethernet@30be0000"),
+        ethernet_rx_trailer_bytes=(4, 4),
+    ),
+    Board(
+        name="rock3b",
+        arch=SystemDescription.Arch.AARCH64,
+        paddr_top=0xEC000000,
+        serial="serial@fe660000",
+        timer="rktimer@fe5f0000",
+        ethernet=("ethernet@fe2a0000", "ethernet@fe010000"),
+        ethernet_rx_trailer_bytes=(4, 4),
+        clock_controller=(0xFDD20000, 0x1000),
+        baud_rate=1500000,
     ),
 ]
+
+# The RK3568 Ethernet driver expects its CRU mapping at this virtual address
+clock_controller_vaddr = 0x3000000
 
 class BuildConstants:
     # System description file
@@ -104,23 +120,15 @@ interfaces = [
     NetworkInterface(
         index=1,
         name="internal0",
-        ports=[1, 2],
+        ports=[1],
         mac=(0x00, 0x01, 0xC0, 0x39, 0xD5, 0x10),
-        ip="192.168.1.1",
+        ip="192.168.50.1",
         subnet_bits=24,
         include_dhcp_server=True,
-        dhcp_pool_start="192.168.1.100",
+        dhcp_pool_start="192.168.50.100",
         dhcp_pool_size=100,
         include_dns_server=True,
         dns_upstream="1.1.1.1",
-    ),
-    NetworkInterface(
-        index=2,
-        name="internal1",
-        ports=[3],
-        mac=(0x00, 0x01, 0xC0, 0x39, 0xD5, 0x12),
-        ip="10.0.2.1",
-        subnet_bits=24,
     ),
 ]
 
@@ -168,19 +176,14 @@ def default_action_rule(action: int) -> FwRule:
 # The first rule for each protocol is the default action
 initial_rules = [
     {
-        0x01: [default_action_rule(FILTER_ACTION_ALLOW)],
-        0x06: [default_action_rule(FILTER_ACTION_ALLOW)],
-        0x11: [default_action_rule(FILTER_ACTION_ALLOW)],
+        0x01: [default_action_rule(FILTER_ACTION_DROP)],
+        0x06: [default_action_rule(FILTER_ACTION_DROP)],
+        0x11: [default_action_rule(FILTER_ACTION_DROP)],
     },
     {
-        0x01: [default_action_rule(FILTER_ACTION_ALLOW)],
-        0x06: [default_action_rule(FILTER_ACTION_ALLOW)],
-        0x11: [default_action_rule(FILTER_ACTION_ALLOW)],
-    },
-    {
-        0x01: [default_action_rule(FILTER_ACTION_ALLOW)],
-        0x06: [default_action_rule(FILTER_ACTION_ALLOW)],
-        0x11: [default_action_rule(FILTER_ACTION_ALLOW)],
+        0x01: [default_action_rule(FILTER_ACTION_CONNECT)],
+        0x06: [default_action_rule(FILTER_ACTION_CONNECT)],
+        0x11: [default_action_rule(FILTER_ACTION_CONNECT)],
     },
 ]
 

@@ -12,26 +12,18 @@ LIBMICROKITCO_PATH := $(LIONSOS)/dep/libmicrokitco
 TOOLCHAIN ?= clang
 SUPPORTED_BOARDS := \
 	imx8mp_iotgate \
-	qemu_virt_aarch64
+	qemu_virt_aarch64 \
+	rock3b
 
 IMAGE_FILE := firewall.img
 REPORT_FILE := report.txt
 
 all: $(IMAGE_FILE)
+# Board snippets include driver rules, which need the libc header dependency.
+SDDF_LIBC_INCLUDE := $(abspath libc/include)
 include ${SDDF}/tools/make/board/common.mk
 ETH_DRIV0 := ${ETH_DRIV}
 ETH_DRIV1 := ${ETH_DRIV_1}
-
-# Set the number of logical interfaces (override with FIREWALL_INTERFACE_COUNT=3).
-FIREWALL_INTERFACE_COUNT ?= 2
-ifeq ($(MICROKIT_BOARD),qemu_virt_aarch64)
-ETH_DRIV2 := ${ETH_DRIV}
-IMAGES := eth_driver2.elf
-ifeq ($(FIREWALL_INTERFACE_COUNT),3)
-ETH_DRIV3 := ${ETH_DRIV}
-IMAGES += eth_driver3.elf
-endif
-endif
 
 MICRODOT := $(LIONSOS)/dep/microdot/src
 FIREWALL_NET_COMPONENTS := $(FIREWALL_SRC_DIR)/net_components
@@ -110,12 +102,6 @@ eth_driver0.elf: $(ETH_DRIV0)
 eth_driver1.elf: $(ETH_DRIV1)
 	cp $< $@
 
-eth_driver2.elf: $(ETH_DRIV2)
-	cp $< $@
-
-eth_driver3.elf: $(ETH_DRIV3)
-	cp $< $@
-
 %.o: %.c | $(LIONS_LIBC)/include
 	$(CC) $(CFLAGS) -c -o $@ $<
 
@@ -138,19 +124,10 @@ dns_server.elf: dns_server.o dns_protocol.o dns_local.o
 routing.elf: routing.o packet_queue.o routing_table.o libsddf_util.a
 	${LD} ${LDFLAGS} -o $@ $^ ${LIBS}
 
-SDDF_LIBC_INCLUDE := $(LIONS_LIBC)/include
-
 SDDF_MAKEFILES := $(SDDF)/util/util.mk \
-		  $(SDDF)/drivers/network/$(NET_DRIV_DIR)/eth_driver.mk \
-		  $(SDDF)/drivers/serial/$(UART_DRIV_DIR)/serial_driver.mk \
-		  $(SDDF)/drivers/timer/$(TIMER_DRIV_DIR)/timer_driver.mk \
 		  $(SDDF)/network/components/network_components.mk \
 		  ${SDDF}/network/lib_sddf_lwip/lib_sddf_lwip.mk \
 		  $(SDDF)/serial/components/serial_components.mk
-
-ifneq ($(NET_DRIV_DIR),${ETH_DRIV_DIR1})
-SDDF_MAKEFILES += $(SDDF)/drivers/network/$(ETH_DRIV_DIR1)/eth_driver.mk
-endif
 
 include $(SDDF_MAKEFILES)
 include $(FIREWALL_NET_COMPONENTS)/firewall_network_components.mk
@@ -168,7 +145,7 @@ $(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB) $(CHECK_FLAGS_BOARD_HASH) $(PYFW
 		--sddf $(SDDF) --board $(MICROKIT_BOARD) \
 		--dtb $(DTB) --output . --sdf $(SYSTEM_FILE) \
 		--objcopy $(OBJCOPY) --objdump $(OBJDUMP) \
-		--num_interfaces $(FIREWALL_INTERFACE_COUNT)
+		--num_interfaces 2
 
 # Serial configs
 	$(OBJCOPY) --update-section .device_resources=serial_driver_device_resources.data serial_driver.elf
@@ -181,11 +158,6 @@ $(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB) $(CHECK_FLAGS_BOARD_HASH) $(PYFW
 	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_responder1.data arp_responder1.elf
 	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_requester1.data arp_requester1.elf
 
-ifeq ($(FIREWALL_INTERFACE_COUNT),3)
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_responder2.data arp_responder2.elf
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_requester2.data arp_requester2.elf
-endif
-
 	$(OBJCOPY) --update-section .serial_client_config=serial_client_routing.data routing.elf
 	$(OBJCOPY) --update-section .serial_client_config=serial_client_micropython.data micropython.elf
 
@@ -197,11 +169,6 @@ endif
 
 	$(OBJCOPY) --update-section .timer_client_config=timer_client_arp_requester1.data arp_requester1.elf
 	$(OBJCOPY) --update-section .timer_client_config=timer_client_firewall_bridge1.data firewall_bridge1.elf
-
-ifeq ($(FIREWALL_INTERFACE_COUNT),3)
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_arp_requester2.data arp_requester2.elf
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_firewall_bridge2.data firewall_bridge2.elf
-endif
 
 	$(OBJCOPY) --update-section .timer_client_config=timer_client_micropython.data micropython.elf
 
@@ -230,20 +197,6 @@ endif
 	$(OBJCOPY) --update-section .net_config_1=net_data1/net_client_icmp_module.data icmp_module.elf
 	$(OBJCOPY) --update-section .net_client_config=net_data1/net_client_micropython.data micropython.elf
 	$(OBJCOPY) --update-section .lib_sddf_lwip_config=lib_sddf_lwip_config_micropython.data micropython.elf
-
-ifeq ($(FIREWALL_INTERFACE_COUNT),3)
-# Interface 2 components
-	$(OBJCOPY) --update-section .net_virt_rx_config=net_data2/net_virt_rx.data firewall_network_virt_rx2.elf
-	$(OBJCOPY) --update-section .net_virt_tx_config=net_data2/net_virt_tx.data firewall_network_virt_tx2.elf
-
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_arp_requester2.data arp_requester2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_arp_responder2.data arp_responder2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_icmp_filter2.data icmp_filter2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_udp_filter2.data udp_filter2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_tcp_filter2.data tcp_filter2.elf
-
-	$(OBJCOPY) --update-section .net_config_2=net_data2/net_client_icmp_module.data icmp_module.elf
-endif
 
 	touch $@
 

@@ -41,6 +41,7 @@ from pyfw.constants import (
     dhcp_client_port,
     dns_server_port,
     dhcp_arp_probe_retries,
+    clock_controller_vaddr,
 )
 from pyfw.component_fw_interface import FirewallInterface
 
@@ -50,6 +51,14 @@ SDF_Channel = SystemDescription.Channel
 fw_interfaces: List[FirewallInterface] = []
 
 def generate(sdf_file: str, dtb: DeviceTree) -> None:
+    clock_controller = None
+    if board.clock_controller is not None:
+        paddr, size = board.clock_controller
+        clock_controller = SystemDescription.MemoryRegion(
+            BuildConstants.sdf(), "clock_controller", size, paddr=paddr
+        )
+        BuildConstants.sdf().add_mr(clock_controller)
+
     used_ports = set()
     for net_iface in BuildConstants.interfaces():
         assert (
@@ -117,10 +126,21 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
                 budget=100,
                 period=400,
             )
+            if clock_controller is not None:
+                driver.add_map(
+                    SystemDescription.Map(
+                        clock_controller,
+                        clock_controller_vaddr,
+                        perms="rw",
+                        cached=False,
+                    )
+                )
             device = dtb.node(board.ethernet_node_path(board_index))
             assert device is not None
             device_system = NetworkDevice(device, driver)
-            driver_rx, driver_tx = iface.bridge.connect_port(driver)
+            driver_rx, driver_tx = iface.bridge.connect_port(
+                driver, board.ethernet_rx_trailer_bytes[board_index]
+            )
             port = FirewallPort(
                 board_ethernet_idx=board_index,
                 driver=driver,
@@ -154,7 +174,13 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
 
     serial_driver = SDF_ProtectionDomain("serial_driver", "serial_driver.elf", priority=100)
     serial_virt_tx = SDF_ProtectionDomain("serial_virt_tx", "serial_virt_tx.elf", priority=99)
-    serial_system = Sddf.Serial(BuildConstants.sdf(), serial_node, serial_driver, serial_virt_tx)
+    serial_system = Sddf.Serial(
+        BuildConstants.sdf(),
+        serial_node,
+        serial_driver,
+        serial_virt_tx,
+        baud_rate=board.baud_rate,
+    )
 
     # Add global component serial clients
     serial_system.add_client(router.pd)
