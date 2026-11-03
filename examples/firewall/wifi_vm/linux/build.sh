@@ -14,7 +14,7 @@ exec 9>/work/build.lock
 flock 9
 
 buildroot() {
-    make -C /buildroot O="$build_dir" -j"$jobs" "$@"
+    make -C /buildroot O="$build_dir" BR2_EXTERNAL=/config/br2-external -j"$jobs" "$@"
 }
 
 # Buildroot needs a clean build when its toolchain or configuration changes.
@@ -24,6 +24,7 @@ cache_key=$(
         LC_ALL=C dpkg-query -W
         sha256sum /config/Dockerfile /config/buildroot.config \
             /config/linux.config /config/busybox.config
+        find /config/br2-external -name Config.in -type f -print0 | sort -z | xargs -0 sha256sum
     } | sha256sum | cut -d ' ' -f1
 )
 if [ "${REBUILD:-0}" = 1 ] || [ "$cache_key" != "$(cat "$build_dir/.cache-key" 2>/dev/null)" ]; then
@@ -36,6 +37,8 @@ fi
 
 buildroot linux-source
 echo "$linux_sha256  /output/dl/linux/linux-$linux_version.tar.xz" | sha256sum -c -
+# Buildroot does not track changes to local package sources.
+buildroot ap-control-agent-dirclean
 # Reassemble the rootfs so deleted overlay files disappear on incremental builds.
 rm -rf "$build_dir/target"
 buildroot

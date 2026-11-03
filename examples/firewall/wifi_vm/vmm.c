@@ -5,24 +5,21 @@
 
 #include <microkit.h>
 #include <libvmm/libvmm.h>
-#include <sddf/serial/config.h>
 #include <sddf/serial/queue.h>
 #include <sddf/network/config.h>
 #include <sddf/network/queue.h>
+#include <lions/firewall/config.h>
 #include <lions/firewall/queue.h>
 #include "guest_platform.h"
 
 __attribute__((__section__(".vmm_config"))) vmm_config_t vmm_config;
 __attribute__((__section__(".net_client_config"))) net_client_config_t net_config;
-__attribute__((__section__(".serial_client_config"))) serial_client_config_t serial_config;
+__attribute__((__section__(".fw_ap_transport_config"))) fw_ap_transport_config_t control;
 
 extern char _guest_kernel_image[], _guest_kernel_image_end[];
 extern char _guest_dtb_image[], _guest_dtb_image_end[];
 extern char _guest_initrd_image[], _guest_initrd_image_end[];
 
-// The guest console writes to serial and has no input.
-static serial_queue_t empty_rx = { .producer_signalled = 1 };
-static char empty_rx_data[1];
 static serial_queue_handle_t console_rx;
 static serial_queue_handle_t console_tx;
 static struct virtio_console_device console;
@@ -42,9 +39,8 @@ void init(void)
     net_queue_init(&net_tx, net_config.tx.free_queue.vaddr, net_config.tx.active_queue.vaddr,
                    net_config.tx.num_buffers);
 
-    if (!vmm_config_check_magic(&vmm_config) || !serial_config_check_magic(&serial_config)
-        || vmm_config.num_irqs > VMM_MAX_IRQS) {
-        LOG_VMM_ERR("Invalid VMM or serial configuration\n");
+    if (!vmm_config_check_magic(&vmm_config) || vmm_config.num_irqs > VMM_MAX_IRQS) {
+        LOG_VMM_ERR("Invalid VMM configuration\n");
         return;
     }
 
@@ -73,12 +69,11 @@ void init(void)
         return;
     }
 
-    serial_queue_init(&console_rx, &empty_rx, sizeof(empty_rx_data), empty_rx_data);
-    serial_queue_init(&console_tx, serial_config.tx.queue.vaddr, serial_config.tx.data.size,
-                      serial_config.tx.data.vaddr);
+    serial_queue_init(&console_rx, control.rx_queue.vaddr, control.rx_data.size, control.rx_data.vaddr);
+    serial_queue_init(&console_tx, control.tx_queue.vaddr, control.tx_data.size, control.tx_data.vaddr);
     if (!virtio_mmio_console_init(&console, VIRTIO_CONSOLE_ADDRESS, VIRTIO_CONSOLE_SIZE,
                                   ARM_GIC_IRQ_ROUTE(GUEST_BOOT_VCPU_ID, VIRTIO_CONSOLE_SPI + 32), &console_rx,
-                                  &console_tx, serial_config.tx.id, serial_config.tx.id)) {
+                                  &console_tx, control.ch, control.ch)) {
         LOG_VMM_ERR("Failed to initialise virtio-console\n");
         return;
     }
@@ -123,7 +118,7 @@ void notified(microkit_channel ch)
         }
         return;
     }
-    if (ch == serial_config.tx.id) {
+    if (ch == control.ch) {
         if (!virtio_console_queue_notify(&console)) {
             LOG_VMM_ERR("Failed to service virtio-console\n");
             guest_stop();

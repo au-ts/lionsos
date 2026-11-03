@@ -1,0 +1,4 @@
+config BR2_PACKAGE_AP_CONTROL_AGENT
+    bool "LionsOS AP control agent"
+    depends on BR2_PACKAGE_HOSTAPD
+    select BR2_PACKAGE_IW

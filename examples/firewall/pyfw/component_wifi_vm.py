@@ -1,6 +1,6 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
-from sdfgen import DeviceTree, Sddf, SystemDescription, Vmm
+from sdfgen import DeviceTree, SystemDescription, Vmm
 from sdfgen_helper import update_elf_section
 from pyfw.constants import BuildConstants
 
@@ -36,7 +36,6 @@ class WifiVm:
     def __init__(
         self,
         dtb: DeviceTree,
-        serial: Sddf.Serial,
         *,
         host_dtb: DeviceTree,
         clock_controller: SystemDescription.MemoryRegion,
@@ -81,16 +80,11 @@ class WifiVm:
                 raise RuntimeError(f"Failed to assign WiFi VM IRQ {irq}")
 
         sdf.add_pd(self.pd)
-        serial.add_client(self.pd)
 
     def connect(self, objcopy: str) -> None:
         output = BuildConstants.output_dir()
         if not self.system.connect() or not self.system.serialise_config(output):
             raise RuntimeError("Failed to configure the WiFi VM")
-        for section, filename in (
-            ("vmm_config", "vmm_wifi_vm.data"),
-            ("serial_client_config", "serial_client_wifi_vm.data"),
-        ):
-            update_elf_section(
-                objcopy, self.pd.program_image, section, f"{output}/{filename}"
-            )
+        update_elf_section(
+            objcopy, self.pd.program_image, "vmm_config", f"{output}/vmm_wifi_vm.data"
+        )

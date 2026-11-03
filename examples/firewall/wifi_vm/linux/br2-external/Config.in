@@ -1,0 +1,1 @@
+source "$BR2_EXTERNAL_WIFI_VM_PATH/package/ap-control-agent/Config.in"

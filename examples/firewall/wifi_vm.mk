@@ -6,10 +6,10 @@ WIFI_VM_INITRD := $(WIFI_VM_IMAGES_DIR)/rootfs.cpio
 WIFI_VM_DTB := wifi_vm.dtb
 WIFI_VM_META_ARGS := --wifi-vm-dtb $(WIFI_VM_DTB)
 
-IMAGES += wifi_vm.elf wifi_link.elf
-WIFI_VM_DEPS := firewall_wifi_link.d
+IMAGES += wifi_vm.elf wifi_link.elf ap_control.elf
+WIFI_VM_DEPS := firewall_wifi_link.d ap_controller.d ap_protocol.d
 
-vpath %.c $(LIBVMM)
+vpath %.c $(LIBVMM) $(FIREWALL_SRC_DIR)/ap_control
 
 guest_platform.h: $(WIFI_VM_DIR)/images.py $(WIFI_VM_LINUX) $(WIFI_VM_INITRD) $(CHECK_WIFI_VM_FLAGS)
 	$(PYTHON) $(WIFI_VM_DIR)/images.py $(WIFI_VM_LINUX) $(WIFI_VM_INITRD) $@
@@ -38,3 +38,6 @@ wifi_link.elf: firewall_wifi_link.o
 $(WIFI_VM_LINUX) $(WIFI_VM_INITRD):
 	@echo "wifi-vm: missing $@; run 'make wifi-vm-linux' or set WIFI_VM_IMAGES_DIR" >&2
 	@false
+
+ap_control.elf: ap_control.o ap_controller.o ap_protocol.o libsddf_util.a
+	$(LD) $(LDFLAGS) -o $@ $^ $(LIBS)

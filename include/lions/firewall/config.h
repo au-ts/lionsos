@@ -76,7 +76,23 @@ typedef struct fw_wifi_link_config {
     fw_wifi_pool_t pools[FW_MAX_INTERFACES + SDDF_NET_MAX_CLIENTS];
     uint8_t num_pools;
     region_resource_t stats;
+    uint8_t control_ch;
 } fw_wifi_link_config_t;
+
+typedef struct fw_ap_transport_config {
+    region_resource_t rx_queue;
+    region_resource_t rx_data;
+    region_resource_t tx_queue;
+    region_resource_t tx_data;
+    uint8_t ch;
+} fw_ap_transport_config_t;
+
+typedef struct fw_ap_control_config {
+    fw_ap_transport_config_t transport;
+    region_resource_t state;
+    uint8_t webserver_ch;
+    uint8_t link_ch;
+} fw_ap_control_config_t;
 
 typedef struct fw_net_virt_tx_config {
     uint8_t interface;
@@ -289,4 +305,9 @@ typedef struct fw_webserver_config {
     fw_arp_connection_t arp_queue;
     // TODO: Temporary work around until webserver transmits via router.
     uint8_t tx_interface;
+    bool wifi_enabled;
+    uint8_t ap_control_ch;
+    uint8_t wifi_interface;
+    region_resource_t ap_state;
+    region_resource_t wifi_link_stats;
 } fw_webserver_config_t;

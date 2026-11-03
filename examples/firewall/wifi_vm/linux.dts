@@ -19,8 +19,7 @@
 	};
 
 	chosen {
-		stdout-path = &console;
-		bootargs = "console=hvc0 loglevel=6 panic=-1 pci=nomsi clk_ignore_unused";
+		bootargs = "console=ttynull loglevel=3 panic=-1 pci=nomsi clk_ignore_unused";
 		linux,initrd-start = <0 GUEST_INITRD_ADDRESS>;
 		linux,initrd-end = <0 GUEST_INITRD_END>;
 	};

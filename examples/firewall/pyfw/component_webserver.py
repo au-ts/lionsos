@@ -63,6 +63,9 @@ class Webserver(Component, FwWebserverConfig):
             router=None,
             arp_queue=None,
             tx_interface=BuildConstants.webserver_tx_interface_idx(),
+            wifi_enabled=False, ap_control_ch=0, wifi_interface=0,
+            ap_state=RegionResource(vaddr=0, size=0),
+            wifi_link_stats=RegionResource(vaddr=0, size=0),
         )
 
     def finalise_config(self) -> None:

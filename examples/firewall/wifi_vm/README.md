@@ -11,6 +11,6 @@ make wifi-vm-linux
 make MICROKIT_SDK=/path/to/microkit-sdk-2.3.1 MICROKIT_BOARD=rock3b WIFI_VM=1
 ```
 
-Set the SSID and passphrase in `wifi_vm/linux/rootfs-overlay/etc/hostapd.conf` before the Linux build.
+Set the initial SSID and passphrase in `ap_control/ap_control.c` before building.
 
 Note: Image can be customised by setting `WIFI_VM_IMAGES_DIR` to a directory containing `Image` and `rootfs.cpio`.

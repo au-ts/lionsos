@@ -140,6 +140,244 @@ def tupleToMac(macList):
 
 app = Microdot()
 
+###### Wi-Fi AP control ######
+
+wifiFields = ("band", "channel", "width", "radio_enabled", "ssid")
+wifiNoStore = {"Cache-Control": "no-store"}
+
+
+def wifiUnavailable():
+    return {"error": "Wi-Fi control is unavailable."}, 503, wifiNoStore
+
+
+@app.route("/api/wifi/config", methods=["GET"])
+def getWifiConfig(request):
+    state = lions_firewall.wifi_snapshot(False)
+    if state is None:
+        return wifiUnavailable()
+    return {"config": state["config"], "capabilities": state["capabilities"], "busy": state["busy"]}, 200, wifiNoStore
+
+
+@app.route("/api/wifi/config", methods=["POST"])
+def setWifiConfig(request):
+    try:
+        if len(request.body) > 1024 or (request.content_type or "").split(";")[0] != "application/json":
+            return {"error": "Expected a JSON configuration."}, 400, wifiNoStore
+        update = request.json
+        if not isinstance(update, dict) or set(update) - set(wifiFields) - {"passphrase"}:
+            return {"error": "Unknown Wi-Fi configuration field."}, 400, wifiNoStore
+        state = lions_firewall.wifi_snapshot(False)
+        if state is None:
+            return wifiUnavailable()
+        values = dict(state["config"])
+        for key in wifiFields:
+            if key in update:
+                values[key] = update[key]
+        if "passphrase" in update:
+            values["passphrase"] = update["passphrase"]
+        result = lions_firewall.wifi_config_set(values)
+    except Exception:
+        return {"error": "Invalid Wi-Fi configuration."}, 400, wifiNoStore
+    if result == 0:
+        return {"status": "accepted"}, 202, wifiNoStore
+    if result == 2:
+        return {"error": "A Wi-Fi configuration change is already in progress."}, 409, wifiNoStore
+    if result == 3:
+        return wifiUnavailable()
+    return {"error": "Invalid or unsupported Wi-Fi configuration."}, 400, wifiNoStore
+
+
+@app.route("/api/wifi/disable", methods=["POST"])
+def disableWifi(request):
+    if (request.content_type or "").split(";")[0] != "application/json" or len(request.body) > 64:
+        return {"error": "Expected a JSON disable request."}, 400, wifiNoStore
+    result = lions_firewall.wifi_disable()
+    if result != 0:
+        return wifiUnavailable()
+    return {"status": "accepted"}, 202, wifiNoStore
+
+
+@app.route("/api/wifi/status", methods=["GET"])
+def getWifiStatus(request):
+    state = lions_firewall.wifi_snapshot(True)
+    if state is None:
+        return wifiUnavailable()
+    leases = {}
+    interface = state["interface"]
+    if lions_firewall.dhcp_enabled(interface):
+        for index in range(lions_firewall.dhcp_lease_count(interface)):
+            lease = lions_firewall.dhcp_lease_get_nth(interface, index)
+            if lease is not None and lease[3] == 3:
+                leases[tupleToMac(lease[1])] = {"ip": intToIp(lease[0]), "hostname": lease[2]}
+    for station in state["stations"]:
+        station["mac"] = tupleToMac(station["mac"])
+        station.update(leases.get(station["mac"], {"ip": None, "hostname": None}))
+    state["status"]["bssid"] = tupleToMac(state["status"]["bssid"])
+    return state, 200, wifiNoStore
+
+
+@app.route("/wifi")
+def wifi(request):
+    html = """
+<!DOCTYPE html>
+<html>
+<head>
+  <meta charset="utf-8">
+  <title>Wi-Fi access point</title>
+  <link rel="stylesheet" href="/main.css">
+</head>
+<body>
+  <h1>Wi-Fi access point</h1>
+  <nav><a href="/">Home</a> | <a href="/interface">Interfaces</a></nav>
+  <p>Changing these settings disconnects wireless clients. You can still reach this page over Ethernet.</p>
+  <p id="health" role="status">Loading...</p>
+  <p id="profile"></p>
+  <form id="wifi-form">
+    <label>SSID <input id="ssid" required maxlength="32"></label><br>
+    <label>New passphrase <input id="passphrase" type="password" minlength="8" maxlength="63"
+      autocomplete="new-password" placeholder="Leave blank to keep"></label><br>
+    <label>Band <select id="band"></select></label><br>
+    <label>Channel width <select id="width"></select></label><br>
+    <label>Channel <select id="channel"></select></label><br>
+    <label><input id="radio_enabled" type="checkbox"> Radio enabled</label><br>
+    <button id="apply" disabled>Apply</button>
+    <button id="reload" type="button">Reload settings</button>
+    <button id="disable" type="button">Disable Wi-Fi</button>
+  </form>
+
+  <h2>Radio status</h2>
+  <p id="radio"></p>
+  <h2>Connected clients</h2>
+  <table>
+    <thead><tr><th>MAC</th><th>Host</th><th>IP</th><th>Signal</th><th>RX bytes</th><th>TX bytes</th></tr></thead>
+    <tbody id="stations"></tbody>
+  </table>
+  <h2>Native traffic</h2>
+  <p id="link"></p>
+
+  <script>
+    const byId = id => document.getElementById(id);
+    const widths = ['20 MHz', '40 MHz', '80 MHz'];
+    let options = [];
+    let waitingForApply = false;
+    let loading = false;
+
+    async function api(path, body) {
+      const request = body === undefined ? {} : {
+        method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body)
+      };
+      const response = await fetch('/api/wifi/' + path, request);
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error);
+      return data;
+    }
+
+    function setChoices(id, values, selected, label) {
+      const select = byId(id);
+      select.replaceChildren();
+      for (const value of [...new Set(values)].sort((a, b) => a - b)) {
+        select.add(new Option(label(value), value));
+      }
+      if (values.includes(selected)) select.value = selected;
+    }
+
+    function updateChannels(width = Number(byId('width').value), channel = Number(byId('channel').value)) {
+      const band = Number(byId('band').value);
+      const available = options.filter(option => option.band === band);
+      setChoices('width', available.map(option => option.width), width, value => widths[value]);
+      const channels = available.filter(option => option.width === Number(byId('width').value));
+      setChoices('channel', channels.map(option => option.channel), channel, String);
+    }
+
+    async function loadConfig() {
+      const {config, capabilities, busy} = await api('config');
+      options = capabilities.options;
+      byId('ssid').value = config.ssid;
+      byId('passphrase').value = '';
+      byId('radio_enabled').checked = config.radio_enabled;
+      byId('profile').textContent = config.country + ' · WPA2/WPA3 Personal';
+      setChoices('band', options.map(option => option.band), config.band, value => ['2.4 GHz', '5 GHz'][value]);
+      updateChannels(config.width, config.channel);
+      byId('apply').disabled = busy || waitingForApply || !options.length;
+    }
+
+    function showStatus(state) {
+      const operations = ['Idle', 'Applying settings', 'Applied', 'Failed', 'Disabled'];
+      const results = ['OK', 'invalid message', 'invalid configuration', 'unsupported', 'unavailable',
+                       'timeout', 'hostapd failed', 'internal failure'];
+      const radio = state.status;
+      const radioStates = ['Down', 'Starting', 'Running', 'Failed'];
+      byId('health').textContent = operations[state.operation] + ' · ' + results[state.last_result];
+      const details = [radioStates[radio.state], radio.station_count + ' clients'];
+      if (radio.freq_mhz) details.push(radio.freq_mhz + ' MHz, channel ' + radio.channel + ', ' + widths[radio.width]);
+      if (state.stale) details.push('Last known status');
+      byId('radio').textContent = details.join(' · ');
+
+      const stations = byId('stations');
+      stations.replaceChildren();
+      for (const station of state.stations) {
+        const signal = station.signal_dbm === null ? null : station.signal_dbm + ' dBm';
+        const row = stations.insertRow();
+        for (const value of [station.mac, station.hostname, station.ip, signal, station.rx_bytes, station.tx_bytes]) {
+          row.insertCell().textContent = value ?? '—';
+        }
+      }
+      const {enabled, rx, tx} = state.link;
+      byId('link').textContent = (enabled ? 'Enabled' : 'Disabled') + ' · RX: ' + rx.packets + ' packets, ' +
+        rx.bytes + ' bytes · TX: ' + tx.packets + ' packets, ' + tx.bytes + ' bytes';
+    }
+
+    async function refresh() {
+      if (document.hidden || loading) return;
+      loading = true;
+      const checkApply = waitingForApply;
+      try {
+        const state = await api('status');
+        if ((checkApply && !state.busy) || (!options.length && state.ready)) {
+          await loadConfig();
+          if (checkApply) waitingForApply = false;
+        }
+        byId('apply').disabled = waitingForApply || state.busy || !state.ready || !options.length;
+        showStatus(state);
+      } catch (error) {
+        byId('health').textContent = error.message;
+      } finally {
+        loading = false;
+      }
+    }
+
+    async function update(path, settings) {
+      try {
+        await api(path, settings);
+        waitingForApply = true;
+        byId('passphrase').value = '';
+        byId('apply').disabled = true;
+        await refresh();
+      } catch (error) {
+        byId('health').textContent = error.message;
+      }
+    }
+
+    byId('wifi-form').onsubmit = event => {
+      event.preventDefault();
+      const settings = {ssid: byId('ssid').value, radio_enabled: byId('radio_enabled').checked};
+      for (const key of ['band', 'channel', 'width']) settings[key] = Number(byId(key).value);
+      if (byId('passphrase').value) settings.passphrase = byId('passphrase').value;
+      update('config', settings);
+    };
+    byId('disable').onclick = () => update('disable', {});
+    byId('reload').onclick = () => loadConfig().catch(error => byId('health').textContent = error.message);
+    byId('band').onchange = byId('width').onchange = () => updateChannels();
+    document.addEventListener('visibilitychange', refresh);
+    setInterval(refresh, 2000);
+    loadConfig().then(refresh).catch(error => byId('health').textContent = error.message);
+  </script>
+</body>
+</html>
+"""
+    return Response(body=html, headers={"Content-Type": "text/html", "Cache-Control": "no-store"})
+
+
 ###### Interface methods ######
 
 # Get all interface details
@@ -491,7 +729,7 @@ def index(request):
   <body>
     <h1>Firewall Configuration</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a> | <a href="/wifi">Wi-Fi</a>
     </nav>
   </body>
 </html>
@@ -511,7 +749,7 @@ def index(request):
   <body>
     <h1>Firewall Configuration</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a> | <a href="/wifi">Wi-Fi</a>
     </nav>
     <div id="interfaces-container">
       <table border="1">
@@ -621,7 +859,7 @@ def config(request):
   <body>
     <h1>Routing Configuration Page</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a> | <a href="/wifi">Wi-Fi</a>
     </nav>
 
     <h2>Routing Table</h2>
@@ -781,7 +1019,7 @@ def rules(request, protocol):
   <body>
     <h1>Firewall Rules</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a> | <a href="/wifi">Wi-Fi</a>
     </nav>
     <div style="display: flex; flex-direction: column; margin-top: 1rem">
       <a href="/rules/udp">UDP</a>
@@ -1017,7 +1255,7 @@ def rules(request):
   <body>
     <h1>Firewall Rules</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a> | <a href="/wifi">Wi-Fi</a>
     </nav>
     <div style="display: inline-block; margin-top: 1rem">
       <a href="/rules/udp">UDP</a>
@@ -1060,7 +1298,7 @@ def ping_settings(request):
   <body>
     <h1>Ping Response Settings</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a> | <a href="/dhcp_leases">DHCP Leases</a> | <a href="/wifi">Wi-Fi</a>
   </nav>
 
     <h2>Toggle Ping Response</h2>

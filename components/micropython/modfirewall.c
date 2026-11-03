@@ -12,6 +12,7 @@
 #include <sddf/timer/config.h>
 #include <sddf/util/printf.h>
 #include <lions/firewall/config.h>
+#include <lions/firewall/ap_control.h>
 #include <lions/firewall/dhcp.h>
 #include <lions/firewall/filter.h>
 #include <lions/firewall/ip.h>
@@ -661,7 +662,211 @@ static mp_obj_t dhcp_lease_get_nth(mp_obj_t interface_idx_in, mp_obj_t lease_idx
 
 static MP_DEFINE_CONST_FUN_OBJ_2(dhcp_lease_get_nth_obj, dhcp_lease_get_nth);
 
+static void wifi_put(mp_obj_t dict, const char *key, mp_obj_t value)
+{
+    mp_obj_dict_store(dict, mp_obj_new_str(key, strlen(key)), value);
+}
+static void wifi_put_uint(mp_obj_t dict, const char *key, uint64_t value)
+{
+    wifi_put(dict, key, mp_obj_new_int_from_ull(value));
+}
+
+static mp_obj_t wifi_settings(const ap_settings_t *s)
+{
+    mp_obj_t dict = mp_obj_new_dict(6);
+    wifi_put(dict, "country", mp_obj_new_str((const char *)s->country, 2));
+    wifi_put_uint(dict, "band", s->band);
+    wifi_put_uint(dict, "channel", s->channel);
+    wifi_put_uint(dict, "width", s->width);
+    wifi_put(dict, "radio_enabled", mp_obj_new_bool(s->radio_enabled));
+    wifi_put(dict, "ssid", mp_obj_new_str((const char *)s->ssid, s->ssid_len));
+    return dict;
+}
+
+static mp_obj_t wifi_direction(const volatile wifi_link_direction_t *s)
+{
+    mp_obj_t dict = mp_obj_new_dict(6);
+    wifi_put_uint(dict, "packets", s->packets);
+    wifi_put_uint(dict, "bytes", s->bytes);
+    wifi_put_uint(dict, "invalid", s->invalid);
+    wifi_put_uint(dict, "no_buffer", s->no_buffer);
+    wifi_put_uint(dict, "disabled", s->disabled);
+    wifi_put_uint(dict, "queue_hwm", s->queue_hwm);
+    return dict;
+}
+
+static mp_obj_t wifi_snapshot(mp_obj_t refresh)
+{
+    if (!fw_config.wifi_enabled) {
+        return mp_const_none;
+    }
+    bool include_status = mp_obj_is_true(refresh);
+    microkit_ppcall(fw_config.ap_control_ch, microkit_msginfo_new(include_status ? WIFI_REFRESH : WIFI_GET_CONFIG, 0));
+    const ap_state_t *state = fw_config.ap_state.vaddr;
+    mp_obj_t dict = mp_obj_new_dict(0);
+    wifi_put(dict, "busy", mp_obj_new_bool(state->flags & AP_SHARED_BUSY));
+    wifi_put(dict, "ready", mp_obj_new_bool(state->flags & AP_SHARED_CAPABILITIES_VALID));
+    wifi_put_uint(dict, "flags", state->flags);
+    wifi_put(dict, "config", wifi_settings(&state->config));
+    if (!include_status) {
+        const ap_capabilities_t *caps = &state->capabilities;
+        mp_obj_t capabilities = mp_obj_new_dict(2);
+        wifi_put(capabilities, "country", mp_obj_new_str((const char *)caps->country, 2));
+        mp_obj_t options = mp_obj_new_list(0, NULL);
+        for (size_t i = 0; i < caps->option_count; i++) {
+            const ap_radio_option_t *option = &caps->options[i];
+            mp_obj_t entry = mp_obj_new_dict(3);
+            wifi_put_uint(entry, "band", option->band);
+            wifi_put_uint(entry, "channel", option->channel);
+            wifi_put_uint(entry, "width", option->width);
+            mp_obj_list_append(options, entry);
+        }
+        wifi_put(capabilities, "options", options);
+        wifi_put(dict, "capabilities", capabilities);
+        return dict;
+    }
+    const volatile wifi_link_stats_t *link = fw_config.wifi_link_stats.vaddr;
+    uint64_t now = sddf_timer_time_now(timer_config.driver_id);
+    bool valid = (state->flags & AP_SHARED_STATE_VALID) && state->fetched_ns <= now;
+    uint64_t age = valid ? (now - state->fetched_ns) / 1000000ULL : 0;
+    wifi_put_uint(dict, "operation", state->operation);
+    wifi_put_uint(dict, "last_result", state->last_result);
+    wifi_put_uint(dict, "control_result", state->control_result);
+    wifi_put_uint(dict, "interface", fw_config.wifi_interface);
+    wifi_put(dict, "age_ms", valid ? mp_obj_new_int_from_ull(age) : mp_const_none);
+    wifi_put(dict, "stale", mp_obj_new_bool(!valid || age > 10000 || (state->flags & AP_SHARED_STATE_STALE)));
+    const ap_status_t *s = &state->status;
+    mp_obj_t status = mp_obj_new_dict(13);
+    wifi_put_uint(status, "state", s->state);
+    wifi_put_uint(status, "ap_uptime_s", s->ap_uptime_s);
+    wifi_put_uint(status, "freq_mhz", s->freq_mhz);
+    wifi_put_uint(status, "station_count", s->station_count);
+    wifi_put_uint(status, "last_error_code", s->last_error_code);
+    wifi_put_uint(status, "band", s->band);
+    wifi_put_uint(status, "channel", s->channel);
+    wifi_put_uint(status, "width", s->width);
+    wifi_put_uint(status, "flags", s->flags);
+    wifi_put(status, "ssid", mp_obj_new_str((const char *)s->ssid, s->ssid_len));
+    wifi_put(status, "bssid", mp_obj_new_bytes(s->bssid, sizeof(s->bssid)));
+    wifi_put(status, "country", mp_obj_new_str((const char *)s->country, 2));
+    wifi_put(dict, "status", status);
+    mp_obj_t stations = mp_obj_new_list(0, NULL);
+    for (size_t i = 0; i < state->station_valid; i++) {
+        const ap_station_t *station = &state->stations[i];
+        mp_obj_t entry = mp_obj_new_dict(4);
+        wifi_put(entry, "mac", mp_obj_new_bytes(station->mac, sizeof(station->mac)));
+        wifi_put(entry, "signal_dbm",
+                 station->flags & AP_STATION_SIGNAL_VALID ? mp_obj_new_int(station->signal_dbm) : mp_const_none);
+        wifi_put(entry, "rx_bytes",
+                 station->flags & AP_STATION_RX_BYTES_VALID ? mp_obj_new_int_from_ull(station->rx_bytes)
+                                                            : mp_const_none);
+        wifi_put(entry, "tx_bytes",
+                 station->flags & AP_STATION_TX_BYTES_VALID ? mp_obj_new_int_from_ull(station->tx_bytes)
+                                                            : mp_const_none);
+        mp_obj_list_append(stations, entry);
+    }
+    wifi_put(dict, "stations", stations);
+    mp_obj_t native = mp_obj_new_dict(5);
+    wifi_put(native, "enabled", mp_obj_new_bool(link->enabled));
+    wifi_put_uint(native, "queue_errors", link->queue_errors);
+    wifi_put(native, "rx", wifi_direction(&link->rx));
+    wifi_put(native, "tx", wifi_direction(&link->tx));
+    wifi_put(dict, "link", native);
+    return dict;
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(wifi_snapshot_obj, wifi_snapshot);
+
+static mp_obj_t wifi_value(mp_obj_t dict, const char *key)
+{
+    mp_map_elem_t *entry = mp_map_lookup(mp_obj_dict_get_map(dict), mp_obj_new_str(key, strlen(key)), MP_MAP_LOOKUP);
+    return entry ? entry->value : MP_OBJ_NULL;
+}
+
+static bool wifi_number(mp_obj_t dict, const char *key, uint8_t minimum, uint8_t maximum, uint8_t *number)
+{
+    mp_obj_t value = wifi_value(dict, key);
+    if (value == MP_OBJ_NULL || !mp_obj_is_int(value) || value == mp_const_true || value == mp_const_false) {
+        return false;
+    }
+    mp_int_t integer = mp_obj_get_int(value);
+    if (integer < minimum || integer > maximum) {
+        return false;
+    }
+    *number = integer;
+    return true;
+}
+
+static mp_obj_t wifi_config_set(mp_obj_t values)
+{
+    if (!fw_config.wifi_enabled) {
+        return mp_obj_new_int(WIFI_PP_UNAVAILABLE);
+    }
+    if (!mp_obj_is_type(values, &mp_type_dict)) {
+        return mp_obj_new_int(WIFI_PP_INVALID);
+    }
+    ap_config_ipc_t request = { 0 };
+    if (!wifi_number(values, "band", 0, AP_BAND_COUNT - 1, &request.config.settings.band)
+        || !wifi_number(values, "channel", 1, UINT8_MAX, &request.config.settings.channel)
+        || !wifi_number(values, "width", 0, AP_WIDTH_COUNT - 1, &request.config.settings.width)) {
+        return mp_obj_new_int(WIFI_PP_INVALID);
+    }
+    mp_obj_t enabled = wifi_value(values, "radio_enabled");
+    if (enabled != mp_const_true && enabled != mp_const_false) {
+        return mp_obj_new_int(WIFI_PP_INVALID);
+    }
+    request.config.settings.radio_enabled = enabled == mp_const_true;
+    size_t length;
+    mp_obj_t country = wifi_value(values, "country");
+    mp_obj_t ssid = wifi_value(values, "ssid");
+    if (country == MP_OBJ_NULL || ssid == MP_OBJ_NULL || !mp_obj_is_str(country) || !mp_obj_is_str(ssid)) {
+        return mp_obj_new_int(WIFI_PP_INVALID);
+    }
+    const char *text = mp_obj_str_get_data(country, &length);
+    if (length != 2) {
+        return mp_obj_new_int(WIFI_PP_INVALID);
+    }
+    memcpy(request.config.settings.country, text, 2);
+    text = mp_obj_str_get_data(ssid, &length);
+    if (!length || length > AP_SSID_MAX_LEN) {
+        return mp_obj_new_int(WIFI_PP_INVALID);
+    }
+    request.config.settings.ssid_len = length;
+    memcpy(request.config.settings.ssid, text, length);
+    mp_obj_t password = wifi_value(values, "passphrase");
+    if (password != MP_OBJ_NULL) {
+        if (!mp_obj_is_str(password)) {
+            return mp_obj_new_int(WIFI_PP_INVALID);
+        }
+        text = mp_obj_str_get_data(password, &length);
+        if (length < 8 || length > AP_PASSPHRASE_MAX_LEN) {
+            return mp_obj_new_int(WIFI_PP_INVALID);
+        }
+        request.config.passphrase_len = length;
+        memcpy(request.config.passphrase, text, length);
+    }
+    for (size_t i = 0; i < AP_CONFIG_MR_COUNT; i++) {
+        microkit_mr_set(i, request.words[i]);
+    }
+    microkit_msginfo reply = microkit_ppcall(fw_config.ap_control_ch,
+                                             microkit_msginfo_new(WIFI_CONFIG_SET, AP_CONFIG_MR_COUNT));
+    return mp_obj_new_int(microkit_msginfo_get_label(reply));
+}
+static MP_DEFINE_CONST_FUN_OBJ_1(wifi_config_set_obj, wifi_config_set);
+
+static mp_obj_t wifi_disable(void)
+{
+    if (!fw_config.wifi_enabled) {
+        return mp_obj_new_int(WIFI_PP_UNAVAILABLE);
+    }
+    microkit_msginfo reply = microkit_ppcall(fw_config.ap_control_ch, microkit_msginfo_new(WIFI_DISABLE, 0));
+    return mp_obj_new_int(microkit_msginfo_get_label(reply));
+}
+static MP_DEFINE_CONST_FUN_OBJ_0(wifi_disable_obj, wifi_disable);
+
 static const mp_rom_map_elem_t lions_firewall_module_globals_table[] = {
+    { MP_ROM_QSTR(MP_QSTR_wifi_snapshot), MP_ROM_PTR(&wifi_snapshot_obj) },
+    { MP_ROM_QSTR(MP_QSTR_wifi_config_set), MP_ROM_PTR(&wifi_config_set_obj) },
+    { MP_ROM_QSTR(MP_QSTR_wifi_disable), MP_ROM_PTR(&wifi_disable_obj) },
     { MP_OBJ_NEW_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_lions_firewall) },
     { MP_ROM_QSTR(MP_QSTR_interface_ip_get), MP_ROM_PTR(&interface_get_ip_obj) },
     { MP_ROM_QSTR(MP_QSTR_interface_net_state_get), MP_ROM_PTR(&interface_get_net_state_obj) },

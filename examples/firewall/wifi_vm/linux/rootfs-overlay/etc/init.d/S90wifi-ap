@@ -5,11 +5,11 @@
 set -eu
 
 stop() {
-    start-stop-daemon --stop --quiet --pidfile /run/hostapd.pid --exec /usr/sbin/hostapd || true
+    start-stop-daemon --stop --quiet --pidfile /run/ap-control-agent.pid --exec /usr/sbin/ap-control-agent || true
     ip link set wlan0 down 2>/dev/null || true
     ip link set eth0 down 2>/dev/null || true
     ip link delete br-wifi 2>/dev/null || true
-    rm -f /run/hostapd.pid
+    rm -f /run/ap-control-agent.pid
 }
 
 case "$1" in
@@ -36,5 +36,9 @@ ip link set br-wifi address "$(cat /sys/class/net/eth0/address)"
 ip link set eth0 master br-wifi up
 ip link set br-wifi up
 
-hostapd -B -P /run/hostapd.pid -f /run/hostapd.log /etc/hostapd.conf
+# AP control brings up the radio once it has a configuration.
+ip link set wlan0 down
+phy=$(basename "$(readlink /sys/class/net/wlan0/phy80211)")
+start-stop-daemon --start --background --make-pidfile --pidfile /run/ap-control-agent.pid \
+    --exec /usr/sbin/ap-control-agent -- wlan0 "$phy"
 trap - EXIT

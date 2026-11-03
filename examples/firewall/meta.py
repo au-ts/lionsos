@@ -28,6 +28,7 @@ from pyfw.component_router import Router
 from pyfw.component_webserver import Webserver
 from pyfw.component_wifi_link import WifiLink
 from pyfw.component_wifi_vm import WifiVm
+from pyfw.component_ap_control import ApControl
 from pyfw.constants import (
     BuildConstants,
     BOARDS,
@@ -215,8 +216,13 @@ def generate(sdf_file: str, dtb: DeviceTree, wifi_vm_dtb: DeviceTree | None = No
     if wifi_vm_dtb is not None:
         assert clock_controller is not None
         wifi_vm = WifiVm(
-            wifi_vm_dtb, serial_system, host_dtb=dtb, clock_controller=clock_controller
+            wifi_vm_dtb, host_dtb=dtb, clock_controller=clock_controller
         )
+
+    ap_control = None
+    if wifi_vm is not None:
+        ap_control = ApControl(wifi_link, wifi_vm, webserver, wifi_iface.index)
+        timer_system.add_client(ap_control.pd)
 
     # Register all PDs to the sdf
     register_pds(timer_driver, serial_driver, serial_virt_tx, router, webserver, icmp_module)
@@ -249,6 +255,8 @@ def generate(sdf_file: str, dtb: DeviceTree, wifi_vm_dtb: DeviceTree | None = No
         wifi_vm.connect(obj_copy)
     assert timer_system.connect()
     assert timer_system.serialise_config(BuildConstants.output_dir())
+    if ap_control is not None:
+        ap_control.connect(obj_copy)
 
     assert webserver_lib_sddf_lwip.connect()
     assert webserver_lib_sddf_lwip.serialise_config(BuildConstants.output_dir())

@@ -257,13 +257,27 @@ void notified(sddf_channel ch)
     tx_provide();
 }
 
+microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
+{
+    unsigned result = 1;
+    if (ch == fw_config.control_ch && microkit_msginfo_get_label(msginfo) == WIFI_LINK_SET_ENABLED) {
+        bool requested = microkit_mr_get(0);
+        // Drop frames that arrived before the port opened.
+        stats->enabled = false;
+        notified(ch);
+        stats->enabled = requested && !queue_failed;
+        result = requested && queue_failed;
+    }
+    microkit_mr_set(0, result);
+    return microkit_msginfo_new(0, 1);
+}
+
 void init(void)
 {
     assert(net_config_check_magic(&config));
     assert(fw_config.pools[0].size <= MAX_BUFFERS * NET_BUFFER_SIZE);
     assert(fw_config.vmm_rx.num_buffers <= MAX_BUFFERS);
     stats = fw_config.stats.vaddr;
-    stats->enabled = true;
     net_queue_init(&bridge_rx, config.virt_rx.free_queue.vaddr, config.virt_rx.active_queue.vaddr,
                    config.virt_rx.num_buffers);
     net_queue_init(&bridge_tx, config.virt_tx.free_queue.vaddr, config.virt_tx.active_queue.vaddr,

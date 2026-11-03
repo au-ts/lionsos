@@ -7,6 +7,8 @@
 #include <stdbool.h>
 #include <stdint.h>
 
+#define WIFI_LINK_SET_ENABLED 0
+
 typedef struct wifi_link_direction {
     uint64_t packets;
     uint64_t bytes;

@@ -21,6 +21,10 @@ RUN curl -fL "https://buildroot.org/downloads/buildroot-${BUILDROOT_VERSION}.tar
 
 COPY Makefile Dockerfile .dockerignore build.sh buildroot.config linux.config busybox.config post-build.sh /config/
 COPY rootfs-overlay /config/rootfs-overlay
+COPY br2-external /config/br2-external
+COPY ap-control-agent /config/ap-control-agent
+COPY --from=lionsos include/lions/firewall/ap_protocol.h /config/ap-control-agent/include/lions/firewall/ap_protocol.h
+COPY --from=lionsos examples/firewall/ap_control/ap_protocol.c /config/ap-control-agent/ap_protocol.c
 
 ENV BUILDROOT_VERSION=${BUILDROOT_VERSION}
 ENV BUILDROOT_SHA256=${BUILDROOT_SHA256}
