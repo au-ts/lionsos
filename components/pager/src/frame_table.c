@@ -208,23 +208,14 @@ void put_dirty_gzp(uint32_t gzp) {
     }
 }
 
-void frame_table_zero_gzp(seL4_CPtr vspace)
+void frame_table_zero_gzp(void)
 {
-    // one call per missing level, seL4 maps at whichever it finds first.
-    for (int i = 0; i < 3; ++i) {
-        seL4_ARM_PageTable_Map(ips_cptr(get_ips()), vspace, SCRATCH_VADDR, seL4_ARM_Default_VMAttributes);
-    }
-    seL4_Error err = seL4_ARM_Page_Map(frame_cptr(global_zero_page), vspace, SCRATCH_VADDR,
-                                       create_cap_rights(true), seL4_ARM_Default_VMAttributes);
+    seL4_Error err = map_into_pager(global_zero_page);
     if (err) {
         sddf_printf("error occured on mapping the global zero page %d\n", err);
         return;
     }
-    memset((void *)SCRATCH_VADDR, 0, PAGE_SIZE);
-    err = seL4_ARM_Page_Unmap(frame_cptr(global_zero_page));
-    if (err) {
-        sddf_printf("error occured on unmapping the global zero page %d\n", err);
-    }
+    frame_table_zero_frame(global_zero_page);
 }
 #endif
 
@@ -321,31 +312,12 @@ void delete_copied_frame_cap(uint32_t copy)
 
 seL4_Error frame_table_copy_frame(uint32_t dst, uint32_t src)
 {
-    // src's own cap already carries a client's mapping, so it is read through a copy.
-    uint32_t copy = copy_frame_cap(src);
-    if (!copy) {
-        return seL4_NotEnoughMemory;
+    void *to = get_frame_memory(dst);
+    void *from = get_frame_memory(src);
+    if (!to || !from) {
+        sddf_printf("src: %u, dst: %u  out of range\n", src, dst);
+        return seL4_RangeError;
     }
-    seL4_Error err = seL4_ARM_Page_Map(frame_copy_cptr(copy), PAGER_OWN_VSPACE_CPTR, SCRATCH_SRC_VADDR,
-                                       create_cap_rights(false), seL4_ARM_Default_VMAttributes);
-    if (err) {
-        sddf_printf("error occured on mapping frame %u to copy it %d\n", src, err);
-        delete_copied_frame_cap(copy);
-        return err;
-    }
-    err = seL4_ARM_Page_Map(frame_cptr(dst), PAGER_OWN_VSPACE_CPTR, SCRATCH_VADDR,
-                            create_cap_rights(true), seL4_ARM_Default_VMAttributes);
-    if (err) {
-        sddf_printf("error occured on mapping frame %u to copy into it %d\n", dst, err);
-        delete_copied_frame_cap(copy);
-        return err;
-    }
-    memcpy((void *)SCRATCH_VADDR, (void *)SCRATCH_SRC_VADDR, PAGE_SIZE);
-    err = seL4_ARM_Page_Unmap(frame_cptr(dst));
-    if (err) {
-        sddf_printf("error occured on unmapping copied frame %u %d\n", dst, err);
-    }
-    // Deleting the copy unmaps src.
-    delete_copied_frame_cap(copy);
-    return err;
+    memcpy(to, from, PAGE_SIZE);
+    return seL4_NoError;
 }

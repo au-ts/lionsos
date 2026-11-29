@@ -6,6 +6,7 @@
 #ifndef _FRAME_TABLE_H
 #define _FRAME_TABLE_H
 
+#include <stddef.h>
 #include <stdint.h>
 #include <sel4/sel4.h>
 
@@ -51,19 +52,15 @@ void frame_table_init(uintptr_t memory, seL4_CPtr frame_cnode,
                       seL4_CPtr zero_page_cnode, seL4_CPtr frame_copy_cnode);
 
 #ifdef USE_GZP
-/**
- * seL4 does not zero what it retypes, so the global zero page has to be mapped
- * into our own VSpace once and cleared. Needs the paging structure free list,
- * so call it after page_table_init().
- */
-void frame_table_zero_gzp(seL4_CPtr vspace);
+
+void frame_table_zero_gzp(void);
 #endif
 
 void frame_table_zero_frame(uint32_t frame);
 
 /**
- * Copies the contents of frame src into frame dst. dst must not be mapped, src may be:
- * it is read through a copy of its cap.
+ * Copies the contents of frame src into frame dst through our own mapping of each,
+ * so either may also be mapped by a client.
  */
 seL4_Error frame_table_copy_frame(uint32_t dst, uint32_t src);
 

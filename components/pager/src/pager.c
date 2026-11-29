@@ -83,7 +83,7 @@ void init(void)
                      microkit_cspace_root_slot_to_cptr(pager_config.zero_page_copies.slot),
                      microkit_cspace_root_slot_to_cptr(pager_config.frame_copies.slot));
     #ifdef USE_GZP
-    frame_table_zero_gzp(PAGER_OWN_VSPACE_CPTR);
+    frame_table_zero_gzp();
     #endif
     // Takes over the clients' ELF mappings, so needs both tables.
     process_init(microkit_cspace_root_slot_to_cptr(pager_config.process_cspaces.slot),
