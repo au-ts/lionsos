@@ -42,7 +42,6 @@ static inline long double ticks_to_ns(long double ticks, uint64_t freq)
 /* Faults each side has room to record. */
 #define PAGER_MAX_SAMPLES 50000
 /* The pager only records faults in the client's mmap arena, which is this long. */
-#define PAGER_HEAP_SIZE 0x20000000UL
 /* Label of the PPC a client sends to request instrumentation data. */
 #define PAGER_INSTRUMENTATION_TAG 321
 #define PAGER_TEST_MAP 322

@@ -11,3 +11,7 @@
 // #define USE_GZP
 // #define PAGER_TEST_BATCHED_MAPPINGS
 // #define USE_BATCHED_MAPPINGS
+
+// Other global level things
+#define PAGER_HEAP_SIZE 0x20000000UL
+#define PAGE_SIZE 4096
