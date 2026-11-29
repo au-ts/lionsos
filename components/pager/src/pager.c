@@ -110,6 +110,7 @@ void notified(microkit_channel ch)
     // does nothing for now.
 }
 
+#ifdef PAGER_MAPREPLYRECV
 // for when we do mapreplyrecv.
 seL4_Bool vm_fault(microkit_child child, microkit_msginfo msginfo, microkit_msginfo *reply_msginfo, seL4_CPtr src, seL4_Word *sender, seL4_CPtr reply)
 {
@@ -251,6 +252,7 @@ seL4_Bool vm_fault(microkit_child child, microkit_msginfo msginfo, microkit_msgi
     *reply_msginfo = seL4_ARM_Page_MapReplyRecv(frame_cap, vspaces[child], fault_addr, create_cap_rights(true), seL4_ARM_Default_VMAttributes, src, *reply_msginfo, sender, reply);
     return seL4_True;
 }
+#endif
 
 seL4_Bool fault(microkit_child child, microkit_msginfo msginfo, microkit_msginfo *reply_msginfo)
 {
@@ -464,6 +466,29 @@ static seL4_Error test_unmap(seL4_CPtr vspace, uint64_t npages, bool batched)
     return err;
 }
 
+static seL4_Error test_runs(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, bool batched,
+                            uint64_t ticks[PAGER_TEST_OPS], seL4_Error *unmap_err)
+{
+    int map_op = batched ? PAGER_TEST_BATCHED_MAP : PAGER_TEST_UNBATCHED_MAP;
+    int unmap_op = batched ? PAGER_TEST_BATCHED_UNMAP : PAGER_TEST_UNBATCHED_UNMAP;
+    seL4_Error err = seL4_NoError;
+
+    for (uint32_t run = 0; !err && run <= PAGER_TEST_MAP_RUNS; ++run) {
+        uint64_t start = read_cntpct();
+        seL4_Error map_err = test_map(vspace, vaddr, npages, batched);
+        uint64_t mapped = read_cntpct();
+        *unmap_err = test_unmap(vspace, npages, batched);
+        uint64_t unmapped = read_cntpct();
+
+        if (run) {
+            ticks[map_op] += mapped - start;
+            ticks[unmap_op] += unmapped - mapped;
+        }
+        err = map_err ? map_err : *unmap_err;
+    }
+    return err;
+}
+
 static seL4_MessageInfo_t test_map_unmap(uint32_t client)
 {
     uintptr_t vaddr = microkit_mr_get(0);
@@ -496,21 +521,10 @@ static seL4_MessageInfo_t test_map_unmap(uint32_t client)
         }
     }
 
-    seL4_Error err = seL4_NoError;
     seL4_Error unmap_err = seL4_NoError;
-    for (uint32_t run = 0; !err && run <= PAGER_TEST_MAP_RUNS; ++run) {
-        for (int batched = 1; !err && batched >= 0; --batched) {
-            uint64_t start = read_cntpct();
-            seL4_Error map_err = test_map(vspace, vaddr, npages, batched);
-            uint64_t mapped = read_cntpct();
-            unmap_err = test_unmap(vspace, npages, batched);
-            uint64_t unmapped = read_cntpct();
-            if (run) {
-                ticks[batched ? PAGER_TEST_BATCHED_MAP : PAGER_TEST_UNBATCHED_MAP] += mapped - start;
-                ticks[batched ? PAGER_TEST_BATCHED_UNMAP : PAGER_TEST_UNBATCHED_UNMAP] += unmapped - mapped;
-            }
-            err = map_err ? map_err : unmap_err;
-        }
+    seL4_Error err = test_runs(vspace, vaddr, npages, true, ticks, &unmap_err);
+    if (!err) {
+        err = test_runs(vspace, vaddr, npages, false, ticks, &unmap_err);
     }
 
     for (uint64_t i = 0; i < npages; ++i) {
