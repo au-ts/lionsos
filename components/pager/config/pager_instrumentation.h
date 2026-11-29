@@ -36,6 +36,16 @@ static inline long double ticks_to_ns(long double ticks, uint64_t freq)
 {
     return (ticks * 1000000000) / freq;
 }
+#define PAGER_INSTRUMENTATION_TAG 321
+#define PAGER_TEST_MAP 322
+#define PAGER_TEST_MAP_RUNS 10
+enum {
+    PAGER_TEST_BATCHED_MAP,
+    PAGER_TEST_BATCHED_UNMAP,
+    PAGER_TEST_UNBATCHED_MAP,
+    PAGER_TEST_UNBATCHED_UNMAP,
+    PAGER_TEST_OPS,
+};
 
 #ifdef PAGER_INSTRUMENTATION
 
@@ -43,8 +53,7 @@ static inline long double ticks_to_ns(long double ticks, uint64_t freq)
 #define PAGER_MAX_SAMPLES 50000
 /* The pager only records faults in the client's mmap arena, which is this long. */
 /* Label of the PPC a client sends to request instrumentation data. */
-#define PAGER_INSTRUMENTATION_TAG 321
-#define PAGER_TEST_MAP 322
+
 
 extern uint64_t before_faults[PAGER_MAX_SAMPLES];
 extern uint64_t after_faults[PAGER_MAX_SAMPLES];
