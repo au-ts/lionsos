@@ -19,12 +19,6 @@ seL4_CPtr zero_page_cnode_cptr;
 #endif
 seL4_CPtr frame_copy_cnode_cptr;
 
-/* Somewhere in our own address space clear of every MR we were given, used to
- * get at a frame's contents. */
-#define SCRATCH_VADDR 0x30000000
-/* A second page for frame_table_copy_frame()'s source, in the same page table. */
-#define SCRATCH_SRC_VADDR (SCRATCH_VADDR + PAGE_SIZE)
-
 /* Folio metadata, bump-allocated out of the memory given to frame_table_init(). */
 static uintptr_t frame_memory;
 static uint32_t frame_idx = 1;
@@ -64,7 +58,39 @@ struct folio *get_folio_from_idx(uint32_t idx) {
     return (struct folio *)(frame_memory + (idx - 1) * sizeof(struct folio)); 
 }
 
+static seL4_Error map_into_pager(uint32_t frame)
+{
+    uint32_t copy = copy_frame_cap(frame);
+    if (!copy) {
+        return seL4_NotEnoughMemory;
+    }
+    seL4_Word vaddr = (seL4_Word)get_frame_memory(frame);
+    seL4_Error err;
+    while ((err = seL4_ARM_Page_Map(frame_copy_cptr(copy), PAGER_OWN_VSPACE_CPTR, vaddr,
+                                    create_cap_rights(true),
+                                    seL4_ARM_Default_VMAttributes)) == seL4_FailedLookup) {
+        // One paging structure per missing level.
+        uint32_t ips = get_ips();
+        if (!ips) {
+            break;
+        }
+        if (seL4_ARM_PageTable_Map(ips_cptr(ips), PAGER_OWN_VSPACE_CPTR, vaddr,
+                                   seL4_ARM_Default_VMAttributes)) {
+            put_ips(ips);
+            break;
+        }
+    }
+    if (err) {
+        delete_copied_frame_cap(copy);
+    }
+    return err;
+}
+
 // Slub allocator local functions.
+
+/**
+ * This function also maps the frames to the pager's vspace in order to do fast zeroing of pages.
+ */
 static void refill_frames(uint32_t n) {
     sddf_dprintf("refilling frames\n");
     while (n) {
@@ -83,6 +109,12 @@ static void refill_frames(uint32_t n) {
             folio->frame_page = frame_idx;
             folio->refcount = 0;
             unused_frames[unused_frames_idx] = folio;
+
+            seL4_Error map_err = map_into_pager(frame_idx);
+            if (map_err) {
+                sddf_printf("error occured when mapping frame %u into the pager %d\n", frame_idx, map_err);
+            }
+
             ++frame_idx;
             ++unused_frames_idx;
         }
@@ -199,17 +231,12 @@ void frame_table_zero_gzp(seL4_CPtr vspace)
 
 void frame_table_zero_frame(uint32_t frame)
 {
-    seL4_Error map_err = seL4_ARM_Page_Map(frame_cptr(frame), PAGER_OWN_VSPACE_CPTR, SCRATCH_VADDR,
-                                           create_cap_rights(true), seL4_ARM_Default_VMAttributes);
-    if (map_err) {
-        sddf_printf("error occured on mapping frame %u to zero it %d\n", frame, map_err);
+    void *vaddr = get_frame_memory(frame);
+    if (!vaddr) {
+        sddf_printf("cannot zero frame %u, it is out of range\n", frame);
         return;
     }
-    memset((void *)SCRATCH_VADDR, 0, PAGE_SIZE);
-    seL4_Error unmap_err = seL4_ARM_Page_Unmap(frame_cptr(frame));
-    if (unmap_err) {
-        sddf_printf("error occured on unmapping zeroed frame %u %d\n", frame, unmap_err);
-    }
+    memset(vaddr, 0, PAGE_SIZE);
 }
 
 void frame_table_init(uintptr_t memory, seL4_CPtr frame_cnode,
@@ -247,6 +274,10 @@ struct folio *frame_table_adopt(seL4_CPtr cnode, seL4_Word slot)
     if (err) {
         sddf_printf("error occured when adopting frame cap %lu %d\n", slot, err);
         return NULL;
+    }
+    seL4_Error map_err = map_into_pager(frame_idx);
+    if (map_err) {
+        sddf_printf("error occured when mapping adopted frame %u into the pager %d\n", frame_idx, map_err);
     }
     struct folio *folio = get_folio_from_idx(frame_idx);
     folio->frame_page = frame_idx;

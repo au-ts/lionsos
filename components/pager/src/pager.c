@@ -76,17 +76,14 @@ void init(void)
     allocator_init(&pager_config);
     untyped_init((uintptr_t)pager_config.bootinfo.vaddr,
                  microkit_cspace_root_slot_to_cptr(pager_config.untypeds.slot));
-    /*
-     * The scratch memory holds the folio metadata at its base and is the arena the
-     * shadow page tables are allocated from above that.
-     */
+    page_table_init((uintptr_t)pager_config.memory.vaddr + FOLIO_MEMORY_SIZE,
+                    pager_config.memory.size - FOLIO_MEMORY_SIZE,
+                    microkit_cspace_root_slot_to_cptr(pager_config.paging_structures.slot));
+    // Maps every frame it retypes into our own VSpace, so needs the paging structures.
     frame_table_init((uintptr_t)pager_config.memory.vaddr,
                      microkit_cspace_root_slot_to_cptr(pager_config.frames.slot),
                      microkit_cspace_root_slot_to_cptr(pager_config.zero_page_copies.slot),
                      microkit_cspace_root_slot_to_cptr(pager_config.frame_copies.slot));
-    page_table_init((uintptr_t)pager_config.memory.vaddr + FOLIO_MEMORY_SIZE,
-                    pager_config.memory.size - FOLIO_MEMORY_SIZE,
-                    microkit_cspace_root_slot_to_cptr(pager_config.paging_structures.slot));
     #ifdef USE_GZP
     frame_table_zero_gzp(PAGER_OWN_VSPACE_CPTR);
     #endif

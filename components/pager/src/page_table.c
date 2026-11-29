@@ -216,7 +216,7 @@ void unmap_range(uintptr_t start, uintptr_t end, uint32_t child) {
                 if (err == seL4_NoError && folio && folio->refcount <= 1) {
 
                     // TODO: need to figure out a way to zero out frames more efficiently.
-                    // frame_table_zero_frame(frame);
+                    frame_table_zero_frame(frame);
                 }
                 put_frame(folio);
             }

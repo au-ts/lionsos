@@ -142,4 +142,13 @@ uint32_t copy_frame_cap(uint32_t frame);
  * Deletes a copy made by copy_frame_cap(), which also removes any mapping it carries.
  */
 void delete_copied_frame_cap(uint32_t copy);
+
+static inline void *get_frame_memory(uint32_t frame_idx) {
+    if (frame_idx == 0 || frame_idx > FOLIO_COUNT) {
+        return NULL;
+    }
+
+    uintptr_t vaddr = PAGER_MAPPED_START + (uintptr_t)(frame_idx - 1) * PAGE_SIZE;
+    return (void *)vaddr;
+}
 #endif

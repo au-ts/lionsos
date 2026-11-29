@@ -15,3 +15,4 @@
 // Other global level things
 #define PAGER_HEAP_SIZE 0x20000000UL
 #define PAGE_SIZE 4096
+#define PAGER_MAPPED_START 0x3000000000UL
