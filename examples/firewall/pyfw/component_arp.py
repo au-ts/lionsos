@@ -10,14 +10,12 @@ from acacia import (
     System,
 )
 
-# TODO: How to import this?
 from .sddf import RegionResourceFactory
 
 from pyfw.util import (
     firewall_queue,
 )
 
-# TODO: Clean this up
 from pyfw.constants import (
     arp_cache_buffer,
     arp_cache_region,
