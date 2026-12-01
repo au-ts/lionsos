@@ -60,7 +60,7 @@ class ArpRequester:
         self._client_configs: list[ConfigStruct] = []
 
         self.arp_requester = ProtectionDomain(
-            self.sdf,
+            sdf,
             f"arp_requester{self._iface.index}",
             f"arp_requester{self._iface.index}.elf",
             scheduling=SchedulingProperties(priority, budget),
@@ -68,7 +68,7 @@ class ArpRequester:
 
         # Create an ARP entry cache and map into arp_requester
         self._arp_cache_mr = MemoryRegion(
-            self.sdf,
+            sdf,
             "arp_cache_" + self.arp_requester.name,
             arp_cache_region.region_size,
         )
@@ -143,6 +143,7 @@ class ArpResponder:
 
     def __init__(
         self,
+        sdf: System,
         iface: NetworkInterface,
         priority: int,
         budget: int = 20000,
@@ -151,7 +152,7 @@ class ArpResponder:
         self._iface = iface
 
         self.arp_responder = ProtectionDomain(
-            self.sdf,
+            sdf,
             f"arp_responder{self._iface.index}",
             f"arp_responder{self._iface.index}.elf",
             scheduling=SchedulingProperties(priority, budget),
