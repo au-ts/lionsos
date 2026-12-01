@@ -166,7 +166,7 @@ class Filter:
             )
             self._external_instances.append(RegionResourceFactory(ext_instance_map))
 
-    def generate_config_structs(self):
+    def generate_config_structs(self) -> list[ConfigStruct]:
         assert self._icmp_config is not None
 
         filter_config_fields = {
