@@ -427,6 +427,7 @@ static seL4_MessageInfo_t test_reply(seL4_Error err, const uint64_t ticks[PAGER_
     return microkit_msginfo_new(0, 1 + PAGER_TEST_OPS);
 }
 
+// TODO: I need to also test out batch sizes...
 static seL4_Error test_map(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, bool batched)
 {
     seL4_CapRights_t rights = create_cap_rights(true);

@@ -16,11 +16,6 @@
 #include <sys/types.h>
 #include <string.h>
 
-/**
- * The mmap arena and heap each client's libc is handed, one per client. Where they
- * start comes from the system description, so the pager and the client's libc cannot
- * disagree about it.
- */
 static void *heaps[PAGER_MAX_CLIENTS];
 static void *brks[PAGER_MAX_CLIENTS];
 static void *morecore_bases[PAGER_MAX_CLIENTS];
@@ -43,13 +38,7 @@ void allocator_init(pager_server_config_t *config)
 /**
  * TODO: implement bookkeeping of allocated memory regions so that pager can validate.
  */
-
 static long sys_brk(uintptr_t newbrk, microkit_child child) {
-    /*
-     * The heap runs from brk_base up to the mmap arena. The old literal bound
-     * 0x800000000 was a digit short of mmap_base, so with brk_base above it the
-     * test could never pass and brk() always failed.
-     */
     if (newbrk <= (uintptr_t)heaps[child] && newbrk >= (uintptr_t)morecore_bases[child]) {
         if (newbrk < (uintptr_t)brks[child]) {
             /* Round the start up: the page holding newbrk is still live below it. */
