@@ -490,6 +490,14 @@ static seL4_Error test_runs(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, 
     return err;
 }
 
+static seL4_MessageInfo_t test_batch_size(uint32_t client)
+{
+
+    // do mapping of 58 pages, then unmapping of 58 pages, and record the time taken for each operation.
+    // This should be done for each batch size from 1 to 58, and the time taken for each operation should be recorded in the microkit message registers.
+    // no inputs from client.
+}
+
 static seL4_MessageInfo_t test_map_unmap(uint32_t client)
 {
     uintptr_t vaddr = microkit_mr_get(0);
@@ -558,6 +566,9 @@ seL4_MessageInfo_t protected(microkit_channel ch, microkit_msginfo msginfo)
 #endif
     if (microkit_msginfo_get_label(msginfo) == PAGER_TEST_MAP) {
         return test_map_unmap(client_of_channel[ch]);
+    }
+    if (microkit_msginfo_get_label(msginfo) == PAGER_TEST_BATCH_SIZE) {
+        return test_batch_size(client_of_channel[ch]);   
     }
     microkit_mr_set(0, pager_mem_call(msginfo, client_of_channel[ch]));
     return microkit_msginfo_new(0, 1);

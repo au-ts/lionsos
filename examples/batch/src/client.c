@@ -27,6 +27,9 @@ static long double op_ns[PAGER_TEST_OPS][seL4_MaxBatchedMap];
 static long double batched_ns[seL4_MaxBatchedMap];
 static long double unbatched_ns[seL4_MaxBatchedMap];
 
+// TODO: implement another benchmark, comparing the cost of mapping 58 pages per batch size...
+static long double batch_sizes[58];
+
 static long double timer_read_overhead(void)
 {
     uint64_t total = 0;
@@ -100,6 +103,9 @@ void init(void)
                op_ns[PAGER_TEST_BATCHED_MAP][pages - 1], op_ns[PAGER_TEST_UNBATCHED_MAP][pages - 1],
                op_ns[PAGER_TEST_BATCHED_UNMAP][pages - 1], op_ns[PAGER_TEST_UNBATCHED_UNMAP][pages - 1]);
     }
+
+
+    // TODO: do the batch size test, which maps 58 pages, then unmaps 58 pages, with batch sizes from 1 to 58, and records the time taken for each operation.
 
     printf("benchmark done\n");
 }

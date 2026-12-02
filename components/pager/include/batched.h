@@ -21,7 +21,9 @@ static map_batch current_maps[2] = {
     {.count = 0, .is_active = false}
 };
 
-static inline seL4_Error seL4_ARM_start_batched_mapping(seL4_ARM_VSpace vspace, seL4_CapRights_t rights, seL4_ARM_VMAttributes attr, seL4_Word index) {
+static int batch_size = seL4_MaxBatchedMap;
+
+static inline seL4_Error seL4_ARM_start_batched_mapping(seL4_ARM_VSpace vspace, seL4_CapRights_t rights, seL4_ARM_VMAttributes attr, seL4_Word index, seL4_Word size) {
     if ( current_maps[index].is_active) {
         return seL4_IllegalOperation;
     }
@@ -30,6 +32,7 @@ static inline seL4_Error seL4_ARM_start_batched_mapping(seL4_ARM_VSpace vspace, 
     current_maps[index].rights = rights;
     current_maps[index].attr = attr;
     current_maps[index].vspace = vspace;
+    batch_size = size;
     return seL4_NoError;
 }
 
@@ -42,7 +45,7 @@ static inline seL4_Error seL4_ARM_add_batched_map(seL4_CPtr frame, seL4_Word vad
     current_maps[index].mappings[current_maps[index].count].vaddr = vaddr;
     current_maps[index].count++;
 
-    if (current_maps[index].count >= seL4_MaxBatchedMap) {
+    if (current_maps[index].count >= batch_size) {
         seL4_Error err = seL4_ARM_VSpace_Map_Batched(current_maps[index].vspace, current_maps[index].count, current_maps[index].mappings, current_maps[index].rights, current_maps[index].attr);
         current_maps[index].count = 0;
         if (err != seL4_NoError) {
