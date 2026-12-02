@@ -99,18 +99,21 @@ static int clone_leaf(uint32_t parent, uint32_t child, uintptr_t vaddr,
 		return PROCESS_FORK_OK;
 	}
 	#endif
-
 	struct folio *folio = get_folio_from_idx(frame);
 	if (!folio) return PROCESS_FORK_INVALID;
-	// I need two simultaenous mappings happening here...
+	uint32_t copy = copy_frame_cap(frame);
+	if (!copy) return PROCESS_FORK_CAP;
+	#ifdef USE_BATCHED_MAPPINGS
+	error = seL4_ARM_add_batched_map(mapping_cptr(parent_entry), vaddr, 1);
+	if (error != seL4_NoError) return PROCESS_FORK_CAP;
+	error = seL4_ARM_add_batched_map(frame_copy_cptr(copy), vaddr, 0);
+	#else
 	error = seL4_ARM_Page_Map(mapping_cptr(parent_entry), vspaces[parent], vaddr,
 							  create_cap_rights(false), seL4_ARM_Default_VMAttributes);
 	if (error != seL4_NoError) return PROCESS_FORK_CAP;
-
-	uint32_t copy = copy_frame_cap(frame);
-	if (!copy) return PROCESS_FORK_CAP;
 	error = seL4_ARM_Page_Map(frame_copy_cptr(copy), vspaces[child], vaddr,
 							  create_cap_rights(false), seL4_ARM_Default_VMAttributes);
+	#endif
 	if (error != seL4_NoError) {
 		delete_copied_frame_cap(copy);
 		return PROCESS_FORK_CAP;
@@ -122,11 +125,14 @@ static int clone_leaf(uint32_t parent, uint32_t child, uintptr_t vaddr,
 	return PROCESS_FORK_OK;
 }
 
-// TODO: clone leaf fn may be suboptimal... small difference though..
-static int clone_leaves(uint32_t parent, uint32_t child)
+static int clone_pages(uint32_t parent, uint32_t child)
 {
+	#ifdef USE_BATCHED_MAPPINGS
+	seL4_ARM_start_batched_mapping(vspaces[child], create_cap_rights(false), seL4_ARM_Default_VMAttributes, 0);
+	seL4_ARM_start_batched_mapping(vspaces[parent], create_cap_rights(false), seL4_ARM_Default_VMAttributes, 1);
+	#endif
 	pgd_t *pgd = page_table_root(parent);
-
+	int result = PROCESS_FORK_OK;
 	for (uint32_t pgdi = 0; pgdi < PAGE_TABLE_ENTRIES; ++pgdi) {
 		pud_t *pud = pgd->entries[pgdi];
 		if (!pud) continue;
@@ -143,29 +149,19 @@ static int clone_leaves(uint32_t parent, uint32_t child)
 									  ((uintptr_t)pudi << PD_INDEX_SHIFT) |
 									  ((uintptr_t)pdi << PT_INDEX_SHIFT) |
 									  ((uintptr_t)ptei << PAGE_SHIFT);
-					/* The child gets an IPC buffer of its own from map_ipc_buffer(). */
 					if (vaddr == IPC_LOCATION) continue;
 					int result = clone_leaf(parent, child, vaddr, entry);
-					if (result != PROCESS_FORK_OK) return result;
+					if (result != PROCESS_FORK_OK) break;
 				}
 			}
 		}
 	}
-	return PROCESS_FORK_OK;
-}
-
-static int clone_pages(uint32_t parent, uint32_t child)
-{
 	#ifdef USE_BATCHED_MAPPINGS
-	seL4_ARM_start_batched_mapping(vspaces[child], create_cap_rights(false), seL4_ARM_Default_VMAttributes);
-	int result = clone_leaves(parent, child);
-	if (seL4_ARM_finish_batched_mapping() != seL4_NoError && result == PROCESS_FORK_OK) {
+	if (seL4_ARM_finish_batched_mapping(0) | seL4_ARM_finish_batched_mapping(1) != seL4_NoError && result == PROCESS_FORK_OK) {
 		result = PROCESS_FORK_CAP;
 	}
-	return result;
-	#else
-	return clone_leaves(parent, child);
 	#endif
+	return result;
 }
 
 
@@ -272,9 +268,25 @@ static int start_process(uint32_t parent, uint32_t child)
 	return PROCESS_FORK_OK;
 }
 
-int process_fork(uint32_t parent, uint32_t child)
+long pager_fork(microkit_child parent)
 {
-	if (parent >= PAGER_MAX_CLIENTS || child >= PAGER_MAX_CLIENTS || parent == child ||
+    if (parent >= PAGER_MAX_CLIENTS || !processes[parent].allocated) {
+        return -EINVAL;
+    }
+	// allocate pid
+    uint32_t child = 0;
+    for (uint32_t i = num_static_processes; i < PAGER_MAX_CLIENTS; i++) {
+        if (!processes[i].allocated) {
+            child = i;
+            break;
+        }
+    }
+    if (child == 0) {
+        sddf_printf("pager_fork: no available process slots\n");
+        return -EAGAIN;
+    }
+
+    if (parent >= PAGER_MAX_CLIENTS || child >= PAGER_MAX_CLIENTS || parent == child ||
 		!processes[parent].allocated || processes[child].allocated) {
 		return PROCESS_FORK_INVALID;
 	}
@@ -319,47 +331,13 @@ int process_fork(uint32_t parent, uint32_t child)
 	result = start_process(parent, child);
 	if (result != PROCESS_FORK_OK) goto failed;
 
-	return PROCESS_FORK_OK;
+	return child;
 
 failed:
 	conn_release(child);
 	free_process_block(child);
 	processes[child].allocated = false;
 	return result;
-}
-
-long pager_fork(microkit_child parent)
-{
-    if (parent >= PAGER_MAX_CLIENTS || !processes[parent].allocated) {
-        return -EINVAL;
-    }
-	// allocate pid
-    uint32_t child = 0;
-    for (uint32_t i = num_static_processes; i < PAGER_MAX_CLIENTS; i++) {
-        if (!processes[i].allocated) {
-            child = i;
-            break;
-        }
-    }
-    if (child == 0) {
-        sddf_printf("pager_fork: no available process slots\n");
-        return -EAGAIN;
-    }
-
-    int result = process_fork(parent, child);
-    if (result != PROCESS_FORK_OK) {
-        sddf_printf("fork(%u, %u) failed: %d\n", parent, child, result);
-        return result == PROCESS_FORK_NO_SCHED_CONTROL ? -ENOSYS : -ENOMEM;
-    }
-    return child;
-}
-
-void fork(uint32_t parent, uint32_t child)
-{
-    int result = process_fork(parent, child);
-    if (result != PROCESS_FORK_OK) {
-        sddf_printf("fork(%u, %u) failed: %d\n", parent, child, result);
-    }
 }
 
 static void adopt_elf_frames(uint8_t client)

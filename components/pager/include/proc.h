@@ -53,6 +53,7 @@
 
 #define STACK_LOCATION 0x7fffffffe000
 #define STACK_PAGES 2
+
 /* Where libmicrokit expects its IPC buffer: the top page of the user address space, which
  * depends on whether seL4 runs at EL2. */
 #define IPC_LOCATION (seL4_UserVSpaceTop & ~((1ULL << seL4_PageBits) - 1))
@@ -87,12 +88,9 @@ struct process {
 void process_init(seL4_CPtr process_cnode, uint8_t process_cnode_size_bits,
                   uint8_t num_clients);
 
-int process_fork(uint32_t parent, uint32_t child);
-
 /**
  * Forks parent into the first free process slot, returning the new child id.
  */
 long pager_fork(microkit_child parent);
-void fork(uint32_t parent, uint32_t child);
 
 #endif

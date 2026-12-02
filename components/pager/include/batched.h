@@ -33,18 +33,18 @@ static inline seL4_Error seL4_ARM_start_batched_mapping(seL4_ARM_VSpace vspace, 
     return seL4_NoError;
 }
 
-static inline seL4_Error seL4_ARM_add_batched_map(seL4_CPtr frame, seL4_Word vaddr) {
-    if (!current_maps[0].is_active && !current_maps[1].is_active) {
+static inline seL4_Error seL4_ARM_add_batched_map(seL4_CPtr frame, seL4_Word vaddr, seL4_Word index) {
+    if (!current_maps[index].is_active) {
         return seL4_IllegalOperation; // Not in a batched mapping operation
     }
 
-    current_maps[0].mappings[current_maps[0].count].frame = frame;
-    current_maps[0].mappings[current_maps[0].count].vaddr = vaddr;
-    current_maps[0].count++;
+    current_maps[index].mappings[current_maps[index].count].frame = frame;
+    current_maps[index].mappings[current_maps[index].count].vaddr = vaddr;
+    current_maps[index].count++;
 
-    if (current_maps[0].count >= seL4_MaxBatchedMap) {
-        seL4_Error err = seL4_ARM_VSpace_Map_Batched(current_maps[0].vspace, current_maps[0].count, current_maps[0].mappings, current_maps[0].rights, current_maps[0].attr);
-        current_maps[0].count = 0;
+    if (current_maps[index].count >= seL4_MaxBatchedMap) {
+        seL4_Error err = seL4_ARM_VSpace_Map_Batched(current_maps[index].vspace, current_maps[index].count, current_maps[index].mappings, current_maps[index].rights, current_maps[index].attr);
+        current_maps[index].count = 0;
         if (err != seL4_NoError) {
             return err;
         }
@@ -53,14 +53,14 @@ static inline seL4_Error seL4_ARM_add_batched_map(seL4_CPtr frame, seL4_Word vad
     return seL4_NoError;
 }
 
-static inline seL4_Error seL4_ARM_finish_batched_mapping(void) {
+static inline seL4_Error seL4_ARM_finish_batched_mapping(seL4_Word index) {
     seL4_Error err = seL4_NoError;
 
-    if (current_maps[0].count > 0) {
-        err = seL4_ARM_VSpace_Map_Batched(current_maps[0].vspace, current_maps[0].count, current_maps[0].mappings, current_maps[0].rights, current_maps[0].attr);
-        current_maps[0].count = 0;
+    if (current_maps[index].count > 0) {
+        err = seL4_ARM_VSpace_Map_Batched(current_maps[index].vspace, current_maps[index].count, current_maps[index].mappings, current_maps[index].rights, current_maps[index].attr);
+        current_maps[index].count = 0;
     }
-    current_maps[0].is_active = false;
+    current_maps[index].is_active = false;
 
     return err;
 }
