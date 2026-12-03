@@ -52,13 +52,13 @@ void libc_init_console_fds(serial_queue_handle_t *serial_tx_queue, serial_client
     serial_tx_queue_handle = serial_tx_queue;
     serial_config = serial_client_config;
 
-    assert(!posix_fd_is_valid(STDIN_FD));
-    assert(!posix_fd_is_valid(STDOUT_FD));
-    assert(!posix_fd_is_valid(STDERR_FD));
+    assert(!posix_fd_is_valid(STDIN_FILENO));
+    assert(!posix_fd_is_valid(STDOUT_FILENO));
+    assert(!posix_fd_is_valid(STDERR_FILENO));
 
-    fd_entry_t *stdin_fd = posix_fd_entry_allocate(STDIN_FD);
-    fd_entry_t *stdout_fd = posix_fd_entry_allocate(STDOUT_FD);
-    fd_entry_t *stderr_fd = posix_fd_entry_allocate(STDERR_FD);
+    fd_entry_t *stdin_fd = posix_fd_entry_allocate(STDIN_FILENO);
+    fd_entry_t *stdout_fd = posix_fd_entry_allocate(STDOUT_FILENO);
+    fd_entry_t *stderr_fd = posix_fd_entry_allocate(STDERR_FILENO);
 
     assert(stdin_fd != NULL);
     assert(stdout_fd != NULL);
