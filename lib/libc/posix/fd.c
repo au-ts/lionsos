@@ -12,6 +12,8 @@
 #include <sddf/serial/queue.h>
 #include <sddf/serial/config.h>
 
+#include "posix_priv.h"
+
 static serial_queue_handle_t *serial_tx_queue_handle;
 static serial_client_config_t *serial_config;
 
