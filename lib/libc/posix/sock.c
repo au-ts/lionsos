@@ -17,11 +17,12 @@
 
 #include <lions/posix/posix.h>
 #include <lions/posix/fd.h>
-
 #include <lions/util.h>
 
 #include <sddf/serial/queue.h>
 #include <sddf/serial/config.h>
+
+#include "posix_priv.h"
 
 static libc_socket_config_t *socket_config;
 

@@ -10,13 +10,14 @@
 #include <limits.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <string.h>
 #include <sys/uio.h>
 
 #include <lions/posix/posix.h>
 #include <lions/posix/fd.h>
 
-#include <stdio.h>
+#include "posix_priv.h"
 
 static long sys_write(va_list ap) {
     int fd = va_arg(ap, int);
@@ -385,7 +386,7 @@ static long sys_fcntl(va_list ap) {
     return -EINVAL;
 }
 
-void libc_init_io() {
+void libc_init_io(void) {
     libc_define_syscall(__NR_write, sys_write);
     libc_define_syscall(__NR_read, sys_read);
     libc_define_syscall(__NR_writev, sys_writev);
