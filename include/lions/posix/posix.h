@@ -11,6 +11,8 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+#include <sddf/timer/config.h>
+
 #define MUSLC_HIGHEST_SYSCALL SYS_pkey_free
 #define MUSLC_NUM_SYSCALLS (MUSLC_HIGHEST_SYSCALL + 1)
 
@@ -40,6 +42,6 @@ typedef struct {
 
 /* heap and heap_size: memory region to use for malloc/brk/mmap.
    Pass NULL/0 if the component does not need heap allocation. */
-void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size);
+void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size, timer_client_config_t *timer_config);
 void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func);
 int socket_index_of_fd(int fd);
