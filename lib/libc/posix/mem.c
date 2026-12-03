@@ -12,6 +12,8 @@
 #include <sys/types.h>
 #include <lions/posix/posix.h>
 
+#include "posix_priv.h"
+
 #define PAGE_SIZE 0x1000
 
 static char *morecore_area;
