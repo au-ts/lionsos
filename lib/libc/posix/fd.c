@@ -43,26 +43,30 @@ static ssize_t console_write(const void *data, size_t count, int fd) {
 }
 
 // Note we initialise console FDs here
-static bool fd_active[MAX_FDS] = { [STDIN_FD] = true, [STDOUT_FD] = true, [STDERR_FD] = true };
-static fd_entry_t fd_table[MAX_FDS] = { [STDIN_FD] =
-                                            (fd_entry_t) {
-                                                .flags = O_RDONLY,
-                                            },
-                                        [STDOUT_FD] =
-                                            (fd_entry_t) {
-                                                .write = console_write,
-                                                .flags = O_WRONLY,
-                                            },
-                                        [STDERR_FD] = (fd_entry_t) {
-                                            .write = console_write,
-                                            .flags = O_WRONLY,
-                                        } };
+static bool fd_active[MAX_FDS] = {0};
+static fd_entry_t fd_table[MAX_FDS] = {0};
 
 static inline bool posix_fd_is_valid(int fd) { return fd >= 0 && fd < MAX_FDS && fd_active[fd]; }
 
 void libc_init_console_fds(serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config) {
     serial_tx_queue_handle = serial_tx_queue;
     serial_config = serial_client_config;
+
+    assert(!posix_fd_is_valid(STDIN_FD));
+    assert(!posix_fd_is_valid(STDOUT_FD));
+    assert(!posix_fd_is_valid(STDERR_FD));
+
+    fd_entry_t *stdin_fd = posix_fd_entry_allocate(STDIN_FD);
+    fd_entry_t *stdout_fd = posix_fd_entry_allocate(STDOUT_FD);
+    fd_entry_t *stderr_fd = posix_fd_entry_allocate(STDERR_FD);
+
+    assert(stdin_fd != NULL);
+    assert(stdout_fd != NULL);
+    assert(stderr_fd != NULL);
+
+    *stdin_fd = (fd_entry_t) { .flags = O_RDONLY, };
+    *stdout_fd = (fd_entry_t) { .write = console_write, .flags = O_WRONLY, };
+    *stderr_fd = (fd_entry_t) { .write = console_write, .flags = O_WRONLY, };
 }
 
 fd_entry_t *posix_fd_entry(int fd) {
