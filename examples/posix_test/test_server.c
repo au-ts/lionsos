@@ -98,7 +98,7 @@ static bool test_listen() {
     printf("OK\n");
 
     printf("Listen on file FD fails with ENOTSOCK...");
-    EXPECT_ERR(listen(STDOUT_FD, 5), ENOTSOCK);
+    EXPECT_ERR(listen(STDOUT_FILENO, 5), ENOTSOCK);
     printf("OK\n");
 
     printf("listen same port twice fails with EADDRINUSE...");
@@ -139,7 +139,7 @@ static bool test_accept() {
     printf("OK\n");
 
     printf("Accept on file FD fails with ENOTSOCK...");
-    EXPECT_ERR(accept(STDOUT_FD, NULL, NULL), ENOTSOCK);
+    EXPECT_ERR(accept(STDOUT_FILENO, NULL, NULL), ENOTSOCK);
     printf("OK\n");
 
     printf("Accept nonblocking, no clients fails with EAGAIN...");

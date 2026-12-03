@@ -240,7 +240,7 @@ static long sys_ioctl(va_list ap) {
     }
 
     /* muslc does some ioctls to stdout, so just allow these to silently go through */
-    if (fd == STDOUT_FD) {
+    if (fd == STDOUT_FILENO) {
         return 0;
     }
 
