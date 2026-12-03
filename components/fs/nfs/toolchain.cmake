@@ -10,7 +10,7 @@ set(CPU $ENV{CPU})
 set(CMAKE_SYSTEM_NAME Generic)
 set(CMAKE_SYSROOT ${LIBC})
 set(CMAKE_C_COMPILER ${CC})
-set(CMAKE_C_FLAGS "-nostdlib -mtune=${CPU} -Wno-shift-op-parentheses -Wno-bitwise-op-parentheses" CACHE STRING "" FORCE)
+set(CMAKE_C_FLAGS "-nostdlib -mtune=${CPU}" CACHE STRING "" FORCE)
 set(CMAKE_C_COMPILER_TARGET ${TGT})
 set(CMAKE_CROSSCOMPILING TRUE)
 

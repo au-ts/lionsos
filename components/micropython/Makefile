@@ -61,8 +61,7 @@ CFLAGS := \
 	-I$(LIONSOS)/include \
 	-I$(LWIP)/include \
 	-I$(LWIP)/include/ipv4 \
-	-I$(MICROPYTHON_LIBC)/include \
-	-Wno-shift-op-parentheses \
+	-isystem$(MICROPYTHON_LIBC)/include \
 	-DLWIP_TCP_KEEPALIVE=1 \
 	-ffreestanding \
 	$(CFLAGS_ARCH)

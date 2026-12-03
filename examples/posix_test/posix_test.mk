@@ -46,8 +46,6 @@ include ${LIONSOS}/components/lionsos.mk
 METAPROGRAM := $(POSIX_TEST_DIR)/meta.py
 
 CFLAGS += \
-	-Wno-bitwise-op-parentheses \
-	-Wno-shift-op-parentheses \
 	-Wno-unused-function \
 	-Wno-tautological-constant-out-of-range-compare \
 	-DMAX_FDS=8
