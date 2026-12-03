@@ -25,6 +25,8 @@
 #include <lions/fs/helpers.h>
 #include <lions/fs/config.h>
 
+#include "posix_priv.h"
+
 #define FILE_SUCC 0
 #define FILE_ERR  1
 
