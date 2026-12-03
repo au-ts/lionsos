@@ -12,8 +12,6 @@
 #include <sddf/timer/client.h>
 #include <sddf/timer/config.h>
 #include <sddf/timer/protocol.h>
-#include <lions/fs/config.h>
-#include <lions/fs/protocol.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -26,11 +24,6 @@
 
 __attribute__((__section__(".serial_client_config"))) serial_client_config_t serial_config;
 __attribute__((__section__(".timer_client_config"))) timer_client_config_t timer_config;
-__attribute__((__section__(".fs_client_config"))) fs_client_config_t fs_config;
-
-fs_queue_t *fs_command_queue;
-fs_queue_t *fs_completion_queue;
-char *fs_share;
 
 serial_queue_handle_t serial_tx_queue_handle;
 serial_queue_handle_t serial_rx_queue_handle;
@@ -221,7 +214,8 @@ void run_tests(void) {
 }
 
 void cont(void) {
-    libc_init(NULL, libc_heap, sizeof(libc_heap));
+    libc_init(/* sockets */ NULL, libc_heap, sizeof(libc_heap), &timer_config,
+              /* fs_connection */ NULL, &serial_tx_queue_handle, &serial_config);
     run_tests();
 }
 
