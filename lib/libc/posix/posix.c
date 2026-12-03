@@ -234,7 +234,7 @@ void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size
         assert(timer_config_check_magic(timer_config));
 
         libc_define_syscall(__NR_clock_gettime, sys_clock_gettime);
-        libc_define_syscall(__NR_nanosleep, sys_nanosleep);
+        // libc_define_syscall(__NR_nanosleep, sys_nanosleep);
     }
 
     libc_define_syscall(__NR_getpid, sys_getpid);
