@@ -204,10 +204,10 @@ void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func) {
 
 void libc_init_mem(void *, size_t);
 void libc_init_io();
-void libc_init_file();
+void libc_init_file(fs_connection_resource_t *fs_connection);
 void libc_init_sock(libc_socket_config_t *);
 
-void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size, timer_client_config_t *timer_config_arg) {
+void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size, timer_client_config_t *timer_config_arg, fs_connection_resource_t *fs_connection) {
     __sysinfo = (size_t)sel4_vsyscall;
 
     if (heap != NULL && heap_size > 0) {
@@ -215,7 +215,10 @@ void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size
     }
 
     libc_init_io();
-    libc_init_file();
+
+    if (fs_connection != NULL) {
+        libc_init_file(fs_connection);
+    }
 
     if (socket_config != NULL) {
         libc_init_sock(socket_config);
