@@ -25,7 +25,6 @@ endif
 
 CFLAGS_mp := \
 	-I$(MICROPYTHON_DIR)/lwip_include \
-	-Wno-shift-op-parentheses \
 	-Wno-tautological-constant-out-of-range-compare \
 	-I$(MICROPYTHON_DIR)
 

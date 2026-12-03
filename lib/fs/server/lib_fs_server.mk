@@ -15,7 +15,7 @@
 LIB_FS_SERVER_DIR := $(LIONSOS)/lib/fs/server
 LIB_FS_SERVER_OBJ := $(addprefix lib/fs/server/, fd.o memory.o)
 
-LIB_FS_SERVER_CFLAGS := -I$(LIB_FS_SERVER_LIBC_INCLUDE)
+LIB_FS_SERVER_CFLAGS := -isystem$(LIB_FS_SERVER_LIBC_INCLUDE)
 
 lib_fs_server.a: $(LIB_FS_SERVER_OBJ)
 	$(AR) crv $@ $^

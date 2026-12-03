@@ -21,7 +21,7 @@ FAT_SRC_DIR := $(realpath $(dir $(lastword $(MAKEFILE_LIST))))
 FAT_FF15_SRC_DIR := $(LIONSOS)/dep/ff15
 
 FAT_CFLAGS := \
-	-I$(FAT_LIBC_INCLUDE) \
+	-isystem$(FAT_LIBC_INCLUDE) \
 	-I$(LIBMICROKITCO_PATH) \
 	-I$(FAT_FF15_SRC_DIR) \
 	-I$(FAT_SRC_DIR)/config

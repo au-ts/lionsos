@@ -73,11 +73,6 @@ CFLAGS += -I$(LIBVMM_DIR)/include
 LIBVMM_LIBC_INCLUDE := $(LIONS_LIBC)/include
 include ${LIBVMM_DIR}/vmm.mk
 
-CFLAGS += \
-	-Wno-bitwise-op-parentheses \
-	-Wno-shift-op-parentheses
-
-
 # Build the VMM for graphics
 VMM_OBJS := vmm.o package_guest_images.o
 VPATH := ${LIBVMM_DIR}:${VMM_IMAGE_DIR}:${VMM_SRC_DIR}
