@@ -451,7 +451,7 @@ static int tcp_socket_readable(int index) {
     return socket->rx_len;
 }
 
-static int tcp_socket_writable(int index) { return !net_queue_empty_free(&net_tx_handle); }
+static int tcp_socket_writable(int index) { return true; }// !net_queue_empty_free(&net_tx_handle); }
 
 static int tcp_socket_hup(int index) { return sockets[index].state == socket_state_closed_by_peer; }
 
