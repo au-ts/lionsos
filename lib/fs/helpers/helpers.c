@@ -10,11 +10,6 @@
 #include <lions/fs/config.h>
 #include <lions/fs/helpers.h>
 
-extern fs_client_config_t fs_config;
-extern fs_queue_t *fs_command_queue;
-extern fs_queue_t *fs_completion_queue;
-extern char *fs_share;
-
 void (*blocking_wait)(microkit_channel ch) = NULL;
 
 #define REQUEST_ID_MAXIMUM (FS_QUEUE_CAPACITY - 1)
@@ -29,6 +24,19 @@ struct request_metadata {
 struct buffer_metadata {
     bool used;
 } buffer_metadata[FS_QUEUE_CAPACITY];
+
+static fs_connection_resource_t *fs_connection;
+// These are all derived from fs_connection, so are technically redundant.
+static fs_queue_t *fs_command_queue;
+static fs_queue_t *fs_completion_queue;
+static char *fs_share;
+
+void fs_helpers_init(fs_connection_resource_t *fs_connection_inp) {
+    fs_connection = fs_connection_inp;
+    fs_command_queue = fs_connection->command_queue.vaddr;
+    fs_completion_queue = fs_connection->completion_queue.vaddr;
+    fs_share = fs_connection->share.vaddr;
+}
 
 int fs_request_allocate(uint64_t *request_id) {
     for (uint64_t i = 0; i < NUM_BUFFERS; i++) {
@@ -99,7 +107,7 @@ void fs_command_issue(fs_cmd_t cmd) {
     assert(fs_queue_length_producer(fs_command_queue) != FS_QUEUE_CAPACITY);
     *fs_queue_idx_empty(fs_command_queue, 0) = message;
     fs_queue_publish_production(fs_command_queue, 1);
-    microkit_notify(fs_config.server.id);
+    microkit_notify(fs_connection->id);
     request_metadata[cmd.id].command = cmd;
 }
 
@@ -126,7 +134,7 @@ int fs_command_blocking(fs_cmpl_t *completion, fs_cmd_t cmd) {
 
     fs_command_issue(cmd);
     while (!request_metadata[request_id].complete) {
-        blocking_wait(fs_config.server.id);
+        blocking_wait(fs_connection->id);
     }
 
     fs_command_complete(request_id, NULL, completion);
