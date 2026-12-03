@@ -10,7 +10,6 @@
 // #define PAGER_INSTRUMENTATION_MAPREPLYRECV
 // #define PAGER_MAPREPLYRECV
 // #define USE_GZP
-// #define PAGER_TEST_BATCHED_MAPPINGS
 // #define USE_BATCHED_MAPPINGS
 
 // Other global level things

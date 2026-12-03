@@ -40,6 +40,9 @@ static inline long double ticks_to_ns(long double ticks, uint64_t freq)
 #define PAGER_TEST_MAP 322
 #define PAGER_TEST_BATCH_SIZE 323
 #define PAGER_TEST_MAP_RUNS 10
+#define PAGER_TEST_BATCH_PAGES seL4_MaxBatchedMap
+#define PAGER_TEST_BATCH_MIN 2
+#define PAGER_TEST_BATCH_SIZES (PAGER_TEST_BATCH_PAGES - PAGER_TEST_BATCH_MIN + 1)
 enum {
     PAGER_TEST_BATCHED_MAP,
     PAGER_TEST_BATCHED_UNMAP,

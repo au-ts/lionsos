@@ -89,9 +89,6 @@ void init(void)
     process_init(microkit_cspace_root_slot_to_cptr(pager_config.process_cspaces.slot),
                  pager_config.process_cspaces.size_bits, pager_config.num_clients);
     conn_init();
-#ifdef PAGER_TEST_BATCHED_MAPPINGS
-    pager_test_batched_mappings();
-#endif
 }
 
 uint8_t pager_claim_channel(uint32_t child)
@@ -427,16 +424,15 @@ static seL4_MessageInfo_t test_reply(seL4_Error err, const uint64_t ticks[PAGER_
     return microkit_msginfo_new(0, 1 + PAGER_TEST_OPS);
 }
 
-// TODO: I need to also test out batch sizes...
-static seL4_Error test_map(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, bool batched)
+static seL4_Error test_map(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, seL4_Word batch)
 {
     seL4_CapRights_t rights = create_cap_rights(true);
-    if (batched) {
-        seL4_Error err = seL4_ARM_start_batched_mapping(vspace, rights, seL4_ARM_Default_VMAttributes);
+    if (batch) {
+        seL4_Error err = seL4_ARM_start_batched_mapping(vspace, rights, seL4_ARM_Default_VMAttributes, 0, batch);
         for (uint64_t i = 0; !err && i < npages; ++i) {
-            err = seL4_ARM_add_batched_map(frame_cptr(test_frames[i]->frame_page), vaddr + i * PAGE_SIZE);
+            err = seL4_ARM_add_batched_map(frame_cptr(test_frames[i]->frame_page), vaddr + i * PAGE_SIZE, 0);
         }
-        seL4_Error finish_err = seL4_ARM_finish_batched_mapping();
+        seL4_Error finish_err = seL4_ARM_finish_batched_mapping(0);
         return err ? err : finish_err;
     }
     seL4_Error err = seL4_NoError;
@@ -447,10 +443,10 @@ static seL4_Error test_map(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, b
     return err;
 }
 
-static seL4_Error test_unmap(seL4_CPtr vspace, uint64_t npages, bool batched)
+static seL4_Error test_unmap(seL4_CPtr vspace, uint64_t npages, seL4_Word batch)
 {
-    if (batched) {
-        seL4_Error err = seL4_ARM_start_batched_unmapping(vspace);
+    if (batch) {
+        seL4_Error err = seL4_ARM_start_batched_unmapping(vspace, batch);
         for (uint64_t i = 0; !err && i < npages; ++i) {
             err = seL4_ARM_add_batched_unmap(frame_cptr(test_frames[i]->frame_page));
         }
@@ -467,35 +463,90 @@ static seL4_Error test_unmap(seL4_CPtr vspace, uint64_t npages, bool batched)
     return err;
 }
 
-static seL4_Error test_runs(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, bool batched,
-                            uint64_t ticks[PAGER_TEST_OPS], seL4_Error *unmap_err)
+static seL4_Error test_runs(seL4_CPtr vspace, uintptr_t vaddr, uint64_t npages, seL4_Word batch,
+                            uint64_t *map_ticks, uint64_t *unmap_ticks, seL4_Error *unmap_err)
 {
-    int map_op = batched ? PAGER_TEST_BATCHED_MAP : PAGER_TEST_UNBATCHED_MAP;
-    int unmap_op = batched ? PAGER_TEST_BATCHED_UNMAP : PAGER_TEST_UNBATCHED_UNMAP;
     seL4_Error err = seL4_NoError;
 
     for (uint32_t run = 0; !err && run <= PAGER_TEST_MAP_RUNS; ++run) {
         uint64_t start = read_cntpct();
-        seL4_Error map_err = test_map(vspace, vaddr, npages, batched);
+        seL4_Error map_err = test_map(vspace, vaddr, npages, batch);
         uint64_t mapped = read_cntpct();
-        *unmap_err = test_unmap(vspace, npages, batched);
+        *unmap_err = test_unmap(vspace, npages, batch);
         uint64_t unmapped = read_cntpct();
 
         if (run) {
-            ticks[map_op] += mapped - start;
-            ticks[unmap_op] += unmapped - mapped;
+            *map_ticks += mapped - start;
+            *unmap_ticks += unmapped - mapped;
         }
         err = map_err ? map_err : *unmap_err;
     }
     return err;
 }
 
+/* Checks that nothing is mapped in the npages at vaddr and takes a test frame for each. */
+static seL4_Error test_setup(uint32_t client, uintptr_t vaddr, uint64_t npages)
+{
+    if (vaddr & (PAGE_SIZE - 1)) {
+        return seL4_InvalidArgument;
+    }
+    if (npages == 0 || npages > PAGER_TEST_MAX_PAGES) {
+        return seL4_RangeError;
+    }
+    for (uint64_t i = 0; i < npages; ++i) {
+        pte_t *entry = make_page_table_entry(vaddr + i * PAGE_SIZE, client);
+        if (!entry) {
+            return seL4_NotEnoughMemory;
+        }
+        if (*entry) {
+            return seL4_DeleteFirst;
+        }
+    }
+    for (uint64_t i = 0; i < npages; ++i) {
+        test_frames[i] = get_frame();
+        if (!test_frames[i]) {
+            while (i--) {
+                put_frame(test_frames[i]);
+            }
+            return seL4_NotEnoughMemory;
+        }
+    }
+    return seL4_NoError;
+}
+
+static void test_teardown(uint64_t npages, seL4_Error unmap_err)
+{
+    for (uint64_t i = 0; i < npages; ++i) {
+        if (unmap_err) {
+            seL4_ARM_Page_Unmap(frame_cptr(test_frames[i]->frame_page));
+        }
+        put_frame(test_frames[i]);
+    }
+}
+
 static seL4_MessageInfo_t test_batch_size(uint32_t client)
 {
+    uintptr_t vaddr = microkit_mr_get(0);
+    seL4_CPtr vspace = vspaces[client];
+    uint64_t map_ticks[PAGER_TEST_BATCH_SIZES] = {0};
+    uint64_t unmap_ticks[PAGER_TEST_BATCH_SIZES] = {0};
 
-    // do mapping of 58 pages, then unmapping of 58 pages, and record the time taken for each operation.
-    // This should be done for each batch size from 1 to 58, and the time taken for each operation should be recorded in the microkit message registers.
-    // no inputs from client.
+    seL4_Error err = test_setup(client, vaddr, PAGER_TEST_BATCH_PAGES);
+    if (!err) {
+        seL4_Error unmap_err = seL4_NoError;
+        for (seL4_Word i = 0; !err && i < PAGER_TEST_BATCH_SIZES; ++i) {
+            err = test_runs(vspace, vaddr, PAGER_TEST_BATCH_PAGES, PAGER_TEST_BATCH_MIN + i,
+                            &map_ticks[i], &unmap_ticks[i], &unmap_err);
+        }
+        test_teardown(PAGER_TEST_BATCH_PAGES, unmap_err);
+    }
+
+    microkit_mr_set(0, err);
+    for (seL4_Word i = 0; i < PAGER_TEST_BATCH_SIZES; ++i) {
+        microkit_mr_set(1 + 2 * i, map_ticks[i]);
+        microkit_mr_set(2 + 2 * i, unmap_ticks[i]);
+    }
+    return microkit_msginfo_new(0, 1 + 2 * PAGER_TEST_BATCH_SIZES);
 }
 
 static seL4_MessageInfo_t test_map_unmap(uint32_t client)
@@ -505,43 +556,19 @@ static seL4_MessageInfo_t test_map_unmap(uint32_t client)
     seL4_CPtr vspace = vspaces[client];
     uint64_t ticks[PAGER_TEST_OPS] = {0};
 
-    if (vaddr & (PAGE_SIZE - 1)) {
-        return test_reply(seL4_InvalidArgument, ticks);
-    }
-    if (npages == 0 || npages > PAGER_TEST_MAX_PAGES) {
-        return test_reply(seL4_RangeError, ticks);
-    }
-    for (uint64_t i = 0; i < npages; ++i) {
-        pte_t *entry = make_page_table_entry(vaddr + i * PAGE_SIZE, client);
-        if (!entry) {
-            return test_reply(seL4_NotEnoughMemory, ticks);
-        }
-        if (*entry) {
-            return test_reply(seL4_DeleteFirst, ticks);
-        }
-    }
-    for (uint64_t i = 0; i < npages; ++i) {
-        test_frames[i] = get_frame();
-        if (!test_frames[i]) {
-            while (i--) {
-                put_frame(test_frames[i]);
-            }
-            return test_reply(seL4_NotEnoughMemory, ticks);
-        }
+    seL4_Error err = test_setup(client, vaddr, npages);
+    if (err) {
+        return test_reply(err, ticks);
     }
 
     seL4_Error unmap_err = seL4_NoError;
-    seL4_Error err = test_runs(vspace, vaddr, npages, true, ticks, &unmap_err);
+    err = test_runs(vspace, vaddr, npages, seL4_MaxBatchedMap, &ticks[PAGER_TEST_BATCHED_MAP],
+                    &ticks[PAGER_TEST_BATCHED_UNMAP], &unmap_err);
     if (!err) {
-        err = test_runs(vspace, vaddr, npages, false, ticks, &unmap_err);
+        err = test_runs(vspace, vaddr, npages, 0, &ticks[PAGER_TEST_UNBATCHED_MAP],
+                        &ticks[PAGER_TEST_UNBATCHED_UNMAP], &unmap_err);
     }
-
-    for (uint64_t i = 0; i < npages; ++i) {
-        if (unmap_err) {
-            seL4_ARM_Page_Unmap(frame_cptr(test_frames[i]->frame_page));
-        }
-        put_frame(test_frames[i]);
-    }
+    test_teardown(npages, unmap_err);
     return test_reply(err, ticks);
 }
 
@@ -568,7 +595,7 @@ seL4_MessageInfo_t protected(microkit_channel ch, microkit_msginfo msginfo)
         return test_map_unmap(client_of_channel[ch]);
     }
     if (microkit_msginfo_get_label(msginfo) == PAGER_TEST_BATCH_SIZE) {
-        return test_batch_size(client_of_channel[ch]);   
+        return test_batch_size(client_of_channel[ch]);
     }
     microkit_mr_set(0, pager_mem_call(msginfo, client_of_channel[ch]));
     return microkit_msginfo_new(0, 1);

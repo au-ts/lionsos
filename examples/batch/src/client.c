@@ -27,8 +27,9 @@ static long double op_ns[PAGER_TEST_OPS][seL4_MaxBatchedMap];
 static long double batched_ns[seL4_MaxBatchedMap];
 static long double unbatched_ns[seL4_MaxBatchedMap];
 
-// TODO: implement another benchmark, comparing the cost of mapping 58 pages per batch size...
-static long double batch_sizes[58];
+// Mapping, then unmapping, PAGER_TEST_BATCH_PAGES pages at each batch size from PAGER_TEST_BATCH_MIN up.
+static long double batch_map_ns[PAGER_TEST_BATCH_SIZES];
+static long double batch_unmap_ns[PAGER_TEST_BATCH_SIZES];
 
 static long double timer_read_overhead(void)
 {
@@ -65,6 +66,23 @@ static bool measure(uintptr_t vaddr)
     return true;
 }
 
+static bool measure_batch_sizes(uintptr_t vaddr)
+{
+    uint64_t freq = read_cntfrq();
+    long double overhead = timer_read_overhead();
+    microkit_mr_set(0, vaddr);
+    microkit_msginfo reply = microkit_ppcall(pager_config.id, microkit_msginfo_new(PAGER_TEST_BATCH_SIZE, 1));
+    if (microkit_msginfo_get_count(reply) < 1 + 2 * PAGER_TEST_BATCH_SIZES || microkit_mr_get(0) != seL4_NoError) {
+        printf("pager batch size test failed: error %lu\n", (uint64_t)microkit_mr_get(0));
+        return false;
+    }
+    for (int i = 0; i < PAGER_TEST_BATCH_SIZES; ++i) {
+        batch_map_ns[i] = ticks_to_ns((long double)microkit_mr_get(1 + 2 * i) / PAGER_TEST_MAP_RUNS - overhead, freq);
+        batch_unmap_ns[i] = ticks_to_ns((long double)microkit_mr_get(2 + 2 * i) / PAGER_TEST_MAP_RUNS - overhead, freq);
+    }
+    return true;
+}
+
 void init(void)
 {
     assert(serial_config_check_magic(&serial_config));
@@ -87,8 +105,6 @@ void init(void)
     uint64_t t1 = read_cntpct();
     printf("CPU ~%lu MHz\n", (c1 - c0) * read_cntfrq() / (t1 - t0) / 1000000);
 
-    // The pager only hands out address space here, so nothing is mapped in the range
-    // until it maps its test frames there, and it unmaps them before every reply.
     void *range = mmap(NULL, seL4_MaxBatchedMap * PAGE_SIZE, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (range == MAP_FAILED) {
         printf("could not reserve %d pages to map\n", seL4_MaxBatchedMap);
@@ -104,8 +120,13 @@ void init(void)
                op_ns[PAGER_TEST_BATCHED_UNMAP][pages - 1], op_ns[PAGER_TEST_UNBATCHED_UNMAP][pages - 1]);
     }
 
-
-    // TODO: do the batch size test, which maps 58 pages, then unmaps 58 pages, with batch sizes from 1 to 58, and records the time taken for each operation.
+    if (!measure_batch_sizes((uintptr_t)range)) {
+        return;
+    }
+    printf("batch,map_ns,unmap_ns\n");
+    for (int i = 0; i < PAGER_TEST_BATCH_SIZES; ++i) {
+        printf("%d,%.3Lf,%.3Lf\n", PAGER_TEST_BATCH_MIN + i, batch_map_ns[i], batch_unmap_ns[i]);
+    }
 
     printf("benchmark done\n");
 }

@@ -85,7 +85,7 @@ static int clone_leaf(uint32_t parent, uint32_t child, uintptr_t vaddr,
 		uint32_t gzp = get_gzp();
 		if (!gzp) return PROCESS_FORK_CAP;
 		#ifdef USE_BATCHED_MAPPINGS
-		error = seL4_ARM_add_batched_map(gzp_cptr(gzp), vaddr);
+		error = seL4_ARM_add_batched_map(gzp_cptr(gzp), vaddr, 0);
 		#else
 		error = seL4_ARM_Page_Map(gzp_cptr(gzp), vspaces[child], vaddr,
 								  create_cap_rights(false), seL4_ARM_Default_VMAttributes);
@@ -128,8 +128,8 @@ static int clone_leaf(uint32_t parent, uint32_t child, uintptr_t vaddr,
 static int clone_pages(uint32_t parent, uint32_t child)
 {
 	#ifdef USE_BATCHED_MAPPINGS
-	seL4_ARM_start_batched_mapping(vspaces[child], create_cap_rights(false), seL4_ARM_Default_VMAttributes, 0);
-	seL4_ARM_start_batched_mapping(vspaces[parent], create_cap_rights(false), seL4_ARM_Default_VMAttributes, 1);
+	seL4_ARM_start_batched_mapping(vspaces[child], create_cap_rights(false), seL4_ARM_Default_VMAttributes, 0, seL4_MaxBatchedMap);
+	seL4_ARM_start_batched_mapping(vspaces[parent], create_cap_rights(false), seL4_ARM_Default_VMAttributes, 1, seL4_MaxBatchedMap);
 	#endif
 	pgd_t *pgd = page_table_root(parent);
 	int result = PROCESS_FORK_OK;
