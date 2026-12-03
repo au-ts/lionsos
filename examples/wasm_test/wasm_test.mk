@@ -48,11 +48,6 @@ METAPROGRAM := $(WASM_TEST_DIR)/meta.py
 
 FAT := $(LIONSOS)/components/fs/fat
 
-CFLAGS += \
-	-Wno-bitwise-op-parentheses \
-	-Wno-shift-op-parentheses
-
-
 ${IMAGES}: $(LIONS_LIBC)/lib/libc.a libsddf_util_debug.a
 
 WASM_CFLAGS := -O3 -z stack-size=32768 -Wl,--initial-memory=131072 \
