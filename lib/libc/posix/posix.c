@@ -33,6 +33,8 @@
 
 #include <lions/posix/posix.h>
 
+#include "posix_priv.h"
+
 //TODO: fix to use header; have issue with providing correct libmicrokitco_opts.h
 void microkit_cothread_wait_on_channel(const microkit_channel wake_on);
 
@@ -201,12 +203,6 @@ void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func) {
     assert(syscall_table[syscall_num] == NULL);
     syscall_table[syscall_num] = syscall_func;
 }
-
-void libc_init_mem(void *, size_t);
-void libc_init_io();
-void libc_init_console_fds(serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config);
-void libc_init_file(fs_connection_resource_t *fs_connection);
-void libc_init_sock(libc_socket_config_t *);
 
 void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size,
                timer_client_config_t *timer_config_arg, fs_connection_resource_t *fs_connection,
