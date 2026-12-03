@@ -23,9 +23,6 @@
 #include <sddf/serial/queue.h>
 #include <sddf/serial/config.h>
 
-extern serial_queue_handle_t serial_tx_queue_handle;
-extern serial_client_config_t serial_config;
-
 static libc_socket_config_t *socket_config;
 
 static int fd_socket[MAX_FDS];
