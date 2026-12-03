@@ -53,10 +53,6 @@ bool net_enabled;
 bool fs_enabled;
 bool serial_rx_enabled;
 
-fs_queue_t *fs_command_queue;
-fs_queue_t *fs_completion_queue;
-char *fs_share;
-
 static char libc_heap[0x100000];
 
 serial_queue_handle_t serial_rx_queue_handle;
@@ -76,7 +72,9 @@ static void netif_status_callback(char *ip_addr) {
 }
 
 static void wamr_main() {
-    libc_init(&socket_config, libc_heap, sizeof(libc_heap));
+    libc_init(&socket_config, libc_heap, sizeof(libc_heap), &timer_config,
+              fs_enabled ? &fs_config.server : NULL,
+              &serial_tx_queue_handle, &serial_config);
 
     printf("WAMR | Starting WAMR...\n");
 
@@ -102,9 +100,6 @@ static void wamr_main() {
     if (fs_enabled) {
         printf("WAMR | Initialising filesystem...");
         fs_set_blocking_wait(blocking_wait);
-        fs_command_queue = fs_config.server.command_queue.vaddr;
-        fs_completion_queue = fs_config.server.completion_queue.vaddr;
-        fs_share = fs_config.server.share.vaddr;
 
         fs_cmpl_t completion;
         int err = fs_command_blocking(&completion, (fs_cmd_t) { .type = FS_CMD_INITIALISE });
