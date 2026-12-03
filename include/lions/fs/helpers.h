@@ -8,9 +8,13 @@
 #include <microkit.h>
 #include <stddef.h>
 #include <stdint.h>
+
+#include <lions/fs/config.h>
 #include <lions/fs/protocol.h>
 
 #define FS_BUFFER_SIZE 0x8000
+
+void fs_helpers_init(fs_connection_resource_t *fs_connection);
 
 int fs_request_allocate(uint64_t *request_id);
 void fs_request_free(uint64_t request_id);
