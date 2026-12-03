@@ -47,7 +47,7 @@ static muslcsys_syscall_t syscall_table[MUSLC_NUM_SYSCALLS] = { 0 };
 // __init_libc expects an environment to be passed in
 static char* envp[] = {
     NULL, /* No environment variables */
-    NULL /* No auxillary vector */
+    NULL /* No auxiliary vector */
 };
 
 static long sys_clock_gettime(va_list ap) {
