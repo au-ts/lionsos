@@ -12,6 +12,8 @@
 #include <sys/types.h>
 
 #include <sddf/timer/config.h>
+#include <sddf/serial/queue.h>
+#include <sddf/serial/config.h>
 #include <lions/fs/config.h>
 
 #define MUSLC_HIGHEST_SYSCALL SYS_pkey_free
@@ -44,6 +46,7 @@ typedef struct {
 /* heap and heap_size: memory region to use for malloc/brk/mmap.
    Pass NULL/0 if the component does not need heap allocation. */
 void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size,
-               timer_client_config_t *timer_config, fs_connection_resource_t *fs_connection);
+               timer_client_config_t *timer_config, fs_connection_resource_t *fs_connection,
+               serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config);
 void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func);
 int socket_index_of_fd(int fd);
