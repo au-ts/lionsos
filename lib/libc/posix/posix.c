@@ -234,7 +234,7 @@ void libc_init(lions_libc_options_t *options) {
         assert(timer_config_check_magic(timer_config));
 
         libc_define_syscall(__NR_clock_gettime, sys_clock_gettime);
-        libc_define_syscall(__NR_nanosleep, sys_nanosleep);
+        // libc_define_syscall(__NR_nanosleep, sys_nanosleep);
     }
 
     libc_define_syscall(__NR_getpid, sys_getpid);
