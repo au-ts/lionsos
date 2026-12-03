@@ -204,14 +204,25 @@ void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func) {
 
 void libc_init_mem(void *, size_t);
 void libc_init_io();
+void libc_init_console_fds(serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config);
 void libc_init_file(fs_connection_resource_t *fs_connection);
 void libc_init_sock(libc_socket_config_t *);
 
-void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size, timer_client_config_t *timer_config_arg, fs_connection_resource_t *fs_connection) {
+void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size,
+               timer_client_config_t *timer_config_arg, fs_connection_resource_t *fs_connection,
+               serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config) {
     __sysinfo = (size_t)sel4_vsyscall;
 
     if (heap != NULL && heap_size > 0) {
         libc_init_mem(heap, heap_size);
+    }
+
+    if (serial_tx_queue != NULL || serial_client_config != NULL) {
+        assert(serial_tx_queue != NULL);
+        assert(serial_client_config != NULL);
+        assert(serial_config_check_magic(serial_client_config));
+
+        libc_init_console_fds(serial_tx_queue, serial_client_config);
     }
 
     libc_init_io();

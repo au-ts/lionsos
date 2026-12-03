@@ -12,8 +12,8 @@
 #include <sddf/serial/queue.h>
 #include <sddf/serial/config.h>
 
-extern serial_queue_handle_t serial_tx_queue_handle;
-extern serial_client_config_t serial_config;
+static serial_queue_handle_t *serial_tx_queue_handle;
+static serial_client_config_t *serial_config;
 
 static ssize_t console_write(const void *data, size_t count, int fd) {
     char *src = (char *)data;
@@ -23,20 +23,20 @@ static ssize_t console_write(const void *data, size_t count, int fd) {
         uint32_t stop = (nl == NULL) ? count - sent : nl - src;
         /* Enqueue to the first '\n' character, end of string
            or until queue is full */
-        uint32_t enq = serial_enqueue_batch(&serial_tx_queue_handle, stop, src);
+        uint32_t enq = serial_enqueue_batch(serial_tx_queue_handle, stop, src);
         sent += enq;
-        if (sent == count || serial_queue_free(&serial_tx_queue_handle) < 2) {
+        if (sent == count || serial_queue_free(serial_tx_queue_handle) < 2) {
             break;
         }
 
         /* Append a '\r' character before a '\n' character */
-        serial_enqueue_batch(&serial_tx_queue_handle, 2, "\r\n");
+        serial_enqueue_batch(serial_tx_queue_handle, 2, "\r\n");
         sent += 1;
         src += enq + 1;
     }
 
     if (sent) {
-        microkit_notify(serial_config.tx.id);
+        microkit_notify(serial_config->tx.id);
     }
 
     return sent;
@@ -59,6 +59,11 @@ static fd_entry_t fd_table[MAX_FDS] = { [STDIN_FD] =
                                         } };
 
 static inline bool posix_fd_is_valid(int fd) { return fd >= 0 && fd < MAX_FDS && fd_active[fd]; }
+
+void libc_init_console_fds(serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config) {
+    serial_tx_queue_handle = serial_tx_queue;
+    serial_config = serial_client_config;
+}
 
 fd_entry_t *posix_fd_entry(int fd) {
     if (!posix_fd_is_valid(fd)) {
