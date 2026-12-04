@@ -25,6 +25,8 @@
 #include <lions/fs/helpers.h>
 #include <lions/fs/config.h>
 
+#include "posix_priv.h"
+
 #define FILE_SUCC 0
 #define FILE_ERR  1
 
@@ -702,7 +704,9 @@ static long sys_unlinkat(va_list ap) {
     return 0;
 }
 
-void libc_init_file() {
+void libc_init_file(fs_connection_resource_t *fs_connection) {
+    fs_helpers_init(fs_connection);
+
     libc_define_syscall(__NR_newfstatat, sys_fstatat);
     libc_define_syscall(__NR_readlinkat, sys_readlinkat);
     libc_define_syscall(__NR_openat, sys_openat);

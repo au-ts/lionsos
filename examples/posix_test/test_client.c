@@ -16,8 +16,6 @@
 #include <sddf/network/config.h>
 #include <sddf/network/queue.h>
 #include <sddf/network/lib_sddf_lwip.h>
-#include <lions/fs/config.h>
-#include <lions/fs/protocol.h>
 
 #include <stdio.h>
 #include <string.h>
@@ -51,11 +49,6 @@ __attribute__((__section__(".serial_client_config"))) serial_client_config_t ser
 __attribute__((__section__(".timer_client_config"))) timer_client_config_t timer_config;
 __attribute__((__section__(".net_client_config"))) net_client_config_t net_config;
 __attribute__((__section__(".lib_sddf_lwip_config"))) lib_sddf_lwip_config_t lib_sddf_lwip_config;
-__attribute__((__section__(".fs_client_config"))) fs_client_config_t fs_config;
-
-fs_queue_t *fs_command_queue;
-fs_queue_t *fs_completion_queue;
-char *fs_share;
 
 serial_queue_handle_t serial_tx_queue_handle;
 serial_queue_handle_t serial_rx_queue_handle;
@@ -136,11 +129,11 @@ static bool test_bind() {
     bool result = false;
 
     printf("Binding an invalid FD should fail with EBADF...");
-    EXPECT_ERR(bind(STDERR_FD + 1, (struct sockaddr *)&addr, sizeof(addr)), EBADF);
+    EXPECT_ERR(bind(STDERR_FILENO + 1, (struct sockaddr *)&addr, sizeof(addr)), EBADF);
     printf("OK\n");
 
     printf("Binding to non-socket FD should fail with ENOTSOCK...");
-    EXPECT_ERR(bind(STDOUT_FD, (struct sockaddr *)&addr, sizeof(addr)), ENOTSOCK);
+    EXPECT_ERR(bind(STDOUT_FILENO, (struct sockaddr *)&addr, sizeof(addr)), ENOTSOCK);
     printf("OK\n");
 
     printf("Binding to NULL address should fail with EFAULT...");
@@ -225,7 +218,7 @@ static bool test_connect() {
     printf("OK\n");
 
     printf("Connect file FD fails with ENOTSOCK...");
-    EXPECT_ERR(connect(STDOUT_FD, (struct sockaddr *)&addr, sizeof(addr)), ENOTSOCK);
+    EXPECT_ERR(connect(STDOUT_FILENO, (struct sockaddr *)&addr, sizeof(addr)), ENOTSOCK);
     printf("OK\n");
 
     printf("Connect NULL addr fails with EFAULT...");
@@ -304,7 +297,7 @@ static bool test_sockopt() {
     printf("OK\n");
 
     printf("getsockopt on non-socket fails with ENOTSOCK...");
-    EXPECT_ERR(getsockopt(STDOUT_FD, SOL_SOCKET, SO_ERROR, &err, &len), ENOTSOCK);
+    EXPECT_ERR(getsockopt(STDOUT_FILENO, SOL_SOCKET, SO_ERROR, &err, &len), ENOTSOCK);
     printf("OK\n");
 
     printf("getsockopt with bad FD should fail with EBADF...");
@@ -362,7 +355,7 @@ static bool test_sockname() {
     printf("OK\n");
 
     printf("getsockname with non-socket FD should fail with ENOTSOCK...");
-    EXPECT_ERR(getsockname(STDOUT_FD, (struct sockaddr *)&addr, &len), ENOTSOCK);
+    EXPECT_ERR(getsockname(STDOUT_FILENO, (struct sockaddr *)&addr, &len), ENOTSOCK);
     printf("OK\n");
 
     printf("getpeername before connect fails with ENOTCONN...");
@@ -375,7 +368,7 @@ static bool test_sockname() {
     printf("OK\n");
 
     printf("getpeername with non-socket FD should fail with ENOTSOCK...");
-    EXPECT_ERR(getpeername(STDOUT_FD, (struct sockaddr *)&addr, &len), ENOTSOCK);
+    EXPECT_ERR(getpeername(STDOUT_FILENO, (struct sockaddr *)&addr, &len), ENOTSOCK);
     printf("OK\n");
 
     printf("getpeername with NULL sockaddr should fail with EFAULT...");
@@ -461,7 +454,7 @@ static bool test_socket_io() {
     printf("OK\n");
 
     printf("sendto with non-socket FD should fail with ENOTSOCK...");
-    EXPECT_ERR(sendto(STDOUT_FD, buf, sizeof(buf), 0, NULL, 0), ENOTSOCK);
+    EXPECT_ERR(sendto(STDOUT_FILENO, buf, sizeof(buf), 0, NULL, 0), ENOTSOCK);
     printf("OK\n");
 
     printf("recvfrom with bad FD should fail with EBADF...");
@@ -469,7 +462,7 @@ static bool test_socket_io() {
     printf("OK\n");
 
     printf("recvfrom with non-socket FD should fail with ENOTSOCK...");
-    EXPECT_ERR(recvfrom(STDOUT_FD, buf, sizeof(buf), 0, NULL, NULL), ENOTSOCK);
+    EXPECT_ERR(recvfrom(STDOUT_FILENO, buf, sizeof(buf), 0, NULL, NULL), ENOTSOCK);
     printf("OK\n");
 
     result = true;
@@ -741,7 +734,8 @@ void run_tests(void) {
 }
 
 void cont(void) {
-    libc_init(&socket_config, libc_heap, sizeof(libc_heap));
+    libc_init(&socket_config, libc_heap, sizeof(libc_heap), &timer_config,
+              /* fs_connection */ NULL, &serial_tx_queue_handle, &serial_config);
 
     if (net_enabled) {
         net_queue_init(&net_rx_handle, net_config.rx.free_queue.vaddr, net_config.rx.active_queue.vaddr,

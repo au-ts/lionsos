@@ -33,6 +33,8 @@
 
 #include <lions/posix/posix.h>
 
+#include "posix_priv.h"
+
 //TODO: fix to use header; have issue with providing correct libmicrokitco_opts.h
 void microkit_cothread_wait_on_channel(const microkit_channel wake_on);
 
@@ -41,16 +43,21 @@ void __init_libc(char**, char*);
 void __libc_start_init(void);
 
 extern size_t __sysinfo;
-extern timer_client_config_t timer_config;
 static muslcsys_syscall_t syscall_table[MUSLC_NUM_SYSCALLS] = { 0 };
 
 // __init_libc expects an environment to be passed in
 static char* envp[] = {
     NULL, /* No environment variables */
-    NULL /* No auxillary vector */
+    NULL /* No auxiliary vector */
 };
 
+/* Global variables passed in to libc_init */
+static timer_client_config_t *timer_config;
+
 static long sys_clock_gettime(va_list ap) {
+    /* syscall is not defined if this is the case, so this should be unreachable */
+    assert(timer_config != NULL);
+
     clockid_t clk_id = va_arg(ap, clockid_t);
     struct timespec *tp = va_arg(ap, struct timespec *);
 
@@ -63,7 +70,7 @@ static long sys_clock_gettime(va_list ap) {
         return -EFAULT;
     }
 
-    uint64_t rtc = sddf_timer_time_now(timer_config.driver_id);
+    uint64_t rtc = sddf_timer_time_now(timer_config->driver_id);
 
     tp->tv_sec = rtc / NS_IN_S;
     tp->tv_nsec = rtc % NS_IN_S;
@@ -72,6 +79,9 @@ static long sys_clock_gettime(va_list ap) {
 }
 
 static long sys_nanosleep(va_list ap) {
+    /* syscall is not defined if this is the case, so this should be unreachable */
+    assert(timer_config != NULL);
+
     const struct timespec *req = va_arg(ap, const struct timespec *);
     struct timespec *rem = va_arg(ap, struct timespec *);
 
@@ -84,15 +94,15 @@ static long sys_nanosleep(va_list ap) {
     }
 
     uint64_t sleep_ns = (uint64_t)req->tv_sec * NS_IN_S + (uint64_t)req->tv_nsec;
-    uint64_t start_time = sddf_timer_time_now(timer_config.driver_id);
+    uint64_t start_time = sddf_timer_time_now(timer_config->driver_id);
     uint64_t target_time = start_time + sleep_ns;
 
-    sddf_timer_set_timeout(timer_config.driver_id, sleep_ns);
+    sddf_timer_set_timeout(timer_config->driver_id, sleep_ns);
 
     // Loop until target time reached
     // May wake spuriously due to timer expiring for other reasons
-    while (sddf_timer_time_now(timer_config.driver_id) < target_time) {
-        microkit_cothread_wait_on_channel(timer_config.driver_id);
+    while (sddf_timer_time_now(timer_config->driver_id) < target_time) {
+        microkit_cothread_wait_on_channel(timer_config->driver_id);
     }
 
     // No signal interruption support - always sleep full duration
@@ -194,27 +204,39 @@ void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func) {
     syscall_table[syscall_num] = syscall_func;
 }
 
-void libc_init_mem(void *, size_t);
-void libc_init_io();
-void libc_init_file();
-void libc_init_sock(libc_socket_config_t *);
-
-void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size) {
+void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size,
+               timer_client_config_t *timer_config_arg, fs_connection_resource_t *fs_connection,
+               serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config) {
     __sysinfo = (size_t)sel4_vsyscall;
 
     if (heap != NULL && heap_size > 0) {
         libc_init_mem(heap, heap_size);
     }
 
+    if (serial_tx_queue != NULL || serial_client_config != NULL) {
+        assert(serial_tx_queue != NULL);
+        assert(serial_client_config != NULL);
+        libc_init_console_fds(serial_tx_queue, serial_client_config);
+    }
+
     libc_init_io();
-    libc_init_file();
+
+    if (fs_connection != NULL) {
+        libc_init_file(fs_connection);
+    }
 
     if (socket_config != NULL) {
         libc_init_sock(socket_config);
     }
 
-    libc_define_syscall(__NR_clock_gettime, sys_clock_gettime);
-    libc_define_syscall(__NR_nanosleep, sys_nanosleep);
+    if (timer_config_arg != NULL) {
+        timer_config = timer_config_arg;
+        assert(timer_config_check_magic(timer_config));
+
+        libc_define_syscall(__NR_clock_gettime, sys_clock_gettime);
+        libc_define_syscall(__NR_nanosleep, sys_nanosleep);
+    }
+
     libc_define_syscall(__NR_getpid, sys_getpid);
     libc_define_syscall(__NR_getuid, sys_getuid);
     libc_define_syscall(__NR_getgid, sys_getgid);
