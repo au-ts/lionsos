@@ -28,3 +28,6 @@
 [submodule "dep/benchmarking"]
 	path = dep/benchmarking
 	url = git@github.com:SKLV287465/benchmarking.git
+[submodule "examples/spec"]
+	path = examples/spec
+	url = git@github.com:SKLV287465/spec.git
