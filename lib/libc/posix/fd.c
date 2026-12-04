@@ -44,9 +44,39 @@ static ssize_t console_write(const void *data, size_t count, int fd) {
     return sent;
 }
 
-// Note we initialise console FDs here
-static bool fd_active[MAX_FDS] = {0};
-static fd_entry_t fd_table[MAX_FDS] = {0};
+static ssize_t fallback_debug_write(const void *data, size_t count, int fd)
+{
+#ifdef CONFIG_PRINTING
+    static bool fallback_written_before = 0;
+    if (!fallback_written_before) {
+        fallback_written_before = true;
+        seL4_DebugPutString("\nWarning: using printf() without serial configured by "
+                            "libc_init(); this only works as your configuration "
+                            "of seL4 has CONFIG_PRINTING turned on\n");
+    }
+    for (size_t i = 0; i < count; i++) {
+        seL4_DebugPutChar(((const char *)data)[i]);
+    }
+#endif
+    return count;
+}
+
+// We initialise the console FDs here to point at seL4_DebugPutString, as otherwise
+// PDs without serial configured cannot print.
+static bool fd_active[MAX_FDS] = { [STDIN_FILENO] = true, [STDOUT_FILENO] = true, [STDERR_FILENO] = true };
+static fd_entry_t fd_table[MAX_FDS] = { [STDIN_FILENO] =
+                                            (fd_entry_t) {
+                                                .flags = O_RDONLY,
+                                            },
+                                        [STDOUT_FILENO] =
+                                            (fd_entry_t) {
+                                                .write = fallback_debug_write,
+                                                .flags = O_WRONLY,
+                                            },
+                                        [STDERR_FILENO] = (fd_entry_t) {
+                                            .write = fallback_debug_write,
+                                            .flags = O_WRONLY,
+                                        } };
 
 static inline bool posix_fd_is_valid(int fd) { return fd >= 0 && fd < MAX_FDS && fd_active[fd]; }
 
@@ -54,21 +84,9 @@ void libc_init_console_fds(serial_queue_handle_t *serial_tx_queue, serial_client
     serial_tx_queue_handle = serial_tx_queue;
     serial_config = serial_client_config;
 
-    assert(!posix_fd_is_valid(STDIN_FILENO));
-    assert(!posix_fd_is_valid(STDOUT_FILENO));
-    assert(!posix_fd_is_valid(STDERR_FILENO));
-
-    fd_entry_t *stdin_fd = posix_fd_entry_allocate(STDIN_FILENO);
-    fd_entry_t *stdout_fd = posix_fd_entry_allocate(STDOUT_FILENO);
-    fd_entry_t *stderr_fd = posix_fd_entry_allocate(STDERR_FILENO);
-
-    assert(stdin_fd != NULL);
-    assert(stdout_fd != NULL);
-    assert(stderr_fd != NULL);
-
-    *stdin_fd = (fd_entry_t) { .flags = O_RDONLY, };
-    *stdout_fd = (fd_entry_t) { .write = console_write, .flags = O_WRONLY, };
-    *stderr_fd = (fd_entry_t) { .write = console_write, .flags = O_WRONLY, };
+    fd_table[STDIN_FILENO] = (fd_entry_t) { .flags = O_RDONLY, };
+    fd_table[STDOUT_FILENO] = (fd_entry_t) { .write = console_write, .flags = O_WRONLY, };
+    fd_table[STDERR_FILENO] = (fd_entry_t) { .write = console_write, .flags = O_WRONLY, };
 }
 
 fd_entry_t *posix_fd_entry(int fd) {
