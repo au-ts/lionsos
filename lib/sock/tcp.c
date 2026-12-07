@@ -451,7 +451,21 @@ static int tcp_socket_readable(int index) {
     return socket->rx_len;
 }
 
-static int tcp_socket_writable(int index) { return !net_queue_empty_free(&net_tx_handle); }
+static int tcp_socket_writable(int index) {
+    socket_t *socket = &sockets[index];
+
+    assert(socket->state != socket_state_unallocated);
+
+    /* This matches the behaviour of the Linux API [1] and the LWIP sockets API [2];
+     * TCP_SNDLOWAT and TCP_SNDQUEUELOWAT are configurable parameters to change
+     * the threshold at which a socket select()/poll() returns writable.
+     *
+     * [1]: https://elixir.bootlin.com/linux/v7.3/source/Documentation/networking/ip-sysctl.rst#L1243-L1248
+     * [2]: https://github.com/au-ts/sddf/blob/0.7.0/network/ipstacks/lwip/src/api/api_msg.c#L379-L388
+     */
+    return (tcp_sndbuf(socket->sock_tpcb) > TCP_SNDLOWAT)
+        && (tcp_sndqueuelen(socket->sock_tpcb) < TCP_SNDQUEUELOWAT);
+}
 
 static int tcp_socket_hup(int index) { return sockets[index].state == socket_state_closed_by_peer; }
 
