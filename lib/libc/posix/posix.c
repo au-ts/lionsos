@@ -204,35 +204,35 @@ void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func) {
     syscall_table[syscall_num] = syscall_func;
 }
 
-void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size,
-               timer_client_config_t *timer_config_arg, fs_connection_resource_t *fs_connection,
-               serial_queue_handle_t *serial_tx_queue, serial_client_config_t *serial_client_config) {
+void libc_init(lions_libc_options_t *options) {
     __sysinfo = (size_t)sel4_vsyscall;
 
-    if (heap != NULL && heap_size > 0) {
-        libc_init_mem(heap, heap_size);
+    assert(options->version == LIONS_LIBC_OPTIONS_V1);
+
+    if (options->heap != NULL && options->heap_size > 0) {
+        libc_init_mem(options->heap, options->heap_size);
     }
 
-    if (serial_tx_queue != NULL || serial_client_config != NULL) {
-        assert(serial_tx_queue != NULL);
-        assert(serial_client_config != NULL);
-        assert(serial_config_check_magic(serial_client_config));
+    if (options->serial_tx_queue != NULL || options->serial_config != NULL) {
+        assert(options->serial_tx_queue != NULL);
+        assert(options->serial_config != NULL);
+        assert(serial_config_check_magic(options->serial_config));
 
-        libc_init_console_fds(serial_tx_queue, serial_client_config);
+        libc_init_console_fds(options->serial_tx_queue, options->serial_config);
     }
 
     libc_init_io();
 
-    if (fs_connection != NULL) {
-        libc_init_file(fs_connection);
+    if (options->fs_connection != NULL) {
+        libc_init_file(options->fs_connection);
     }
 
-    if (socket_config != NULL) {
-        libc_init_sock(socket_config);
+    if (options->socket_config != NULL) {
+        libc_init_sock(options->socket_config);
     }
 
-    if (timer_config_arg != NULL) {
-        timer_config = timer_config_arg;
+    if (options->timer_config != NULL) {
+        timer_config = options->timer_config;
         assert(timer_config_check_magic(timer_config));
 
         libc_define_syscall(__NR_clock_gettime, sys_clock_gettime);
