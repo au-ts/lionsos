@@ -730,9 +730,16 @@ void run_tests(void) {
 }
 
 void cont(void) {
-    libc_init(/* sockets */ NULL, libc_heap, sizeof(libc_heap), &timer_config,
-              fs_enabled ? &fs_config.server : NULL,
-              &serial_tx_queue_handle, &serial_config);
+    libc_init(&(lions_libc_options_t){
+        .version = LIONS_LIBC_OPTIONS_V1,
+        .socket_config = NULL,
+        .heap = libc_heap,
+        .heap_size = sizeof(libc_heap),
+        .timer_config = &timer_config,
+        .fs_connection = fs_enabled ? &fs_config.server : NULL,
+        .serial_tx_queue = &serial_tx_queue_handle,
+        .serial_config = &serial_config,
+    });
 
     if (fs_enabled) {
         fs_cmpl_t completion;
