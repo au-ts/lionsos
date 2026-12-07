@@ -222,10 +222,8 @@ void libc_init(lions_libc_options_t *options) {
     }
 
     libc_init_io();
-
-    if (options->fs_connection != NULL) {
-        libc_init_file(options->fs_connection);
-    }
+    /* this handles NULL connection internally */
+    libc_init_file(options->fs_connection);
 
     if (options->socket_config != NULL) {
         libc_init_sock(options->socket_config);
