@@ -231,9 +231,16 @@ void init(void) {
     stack_ptrs_arg_array_t costacks = { (uintptr_t) mp_stack };
     microkit_cothread_init(&co_controller_mem, MICROPY_STACK_SIZE, costacks);
 
-    libc_init(&socket_config, libc_heap, sizeof(libc_heap), &timer_config,
-              fs_enabled ? &fs_config.server : NULL,
-              &serial_tx_queue_handle, &serial_config);
+    libc_init(&(lions_libc_options_t){
+        .version = LIONS_LIBC_OPTIONS_V1,
+        .socket_config = &socket_config,
+        .heap = libc_heap,
+        .heap_size = sizeof(libc_heap),
+        .timer_config = &timer_config,
+        .fs_connection = fs_enabled ? &fs_config.server : NULL,
+        .serial_tx_queue = &serial_tx_queue_handle,
+        .serial_config = &serial_config,
+    });
 
     if (microkit_cothread_spawn(t_mp_entrypoint, NULL) == LIBMICROKITCO_NULL_HANDLE) {
         printf("MP|ERROR: Cannot initialise Micropython cothread\n");
