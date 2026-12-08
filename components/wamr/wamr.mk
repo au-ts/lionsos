@@ -57,7 +57,7 @@ $1.o: $1.wasm
 	--redefine-sym _binary_$1_wasm_start=_binary_app_wasm_start \
 	--redefine-sym _binary_$1_wasm_end=_binary_app_wasm_end \
 	--redefine-sym _binary_$1_wasm_size=_binary_app_wasm_size \
-	$$^ $$@
+	$$< $$@
 endef
 
 $(foreach t,$(WASM_TARGETS),$(eval $(call WAMR_RECIPE,$(t))))

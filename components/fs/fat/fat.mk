@@ -21,7 +21,7 @@ FAT_SRC_DIR := $(realpath $(dir $(lastword $(MAKEFILE_LIST))))
 FAT_FF15_SRC_DIR := $(LIONSOS)/dep/ff15
 
 FAT_CFLAGS := \
-	-I$(FAT_LIBC_INCLUDE) \
+	-isystem$(FAT_LIBC_INCLUDE) \
 	-I$(LIBMICROKITCO_PATH) \
 	-I$(FAT_FF15_SRC_DIR) \
 	-I$(FAT_SRC_DIR)/config
@@ -40,9 +40,6 @@ CHECK_FAT_FLAGS_MD5 := .fat_cflags-$(shell echo -- $(CFLAGS) $(FAT_CFLAGS) | sha
 $(CHECK_FAT_FLAGS_MD5):
 	-rm -f .fat_cflags-*
 	touch $@
-
-LIB_FS_SERVER_LIBC_INCLUDE := $(FAT_LIBC_INCLUDE)
-include $(LIONSOS)/lib/fs/server/lib_fs_server.mk
 
 fat:
 	mkdir -p fat
