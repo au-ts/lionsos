@@ -19,12 +19,12 @@ typedef struct fs_connection_resource {
 } fs_connection_resource_t;
 
 typedef struct fs_server_config {
-    char magic[LIONS_FS_MAGIC_LEN];
+    char magic[LIONS_FS_MAGIC_LEN + 1];
     fs_connection_resource_t client;
 } fs_server_config_t;
 
 typedef struct fs_client_config {
-    char magic[LIONS_FS_MAGIC_LEN];
+    char magic[LIONS_FS_MAGIC_LEN + 1];
     fs_connection_resource_t server;
 } fs_client_config_t;
 
