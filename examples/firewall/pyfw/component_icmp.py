@@ -5,7 +5,6 @@ from acacia import (
     ProtectionDomain,
     SchedulingProperties,
     System,
-    Subsystem,
 )
 
 from pyfw.util import (

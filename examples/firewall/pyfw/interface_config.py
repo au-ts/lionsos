@@ -1,0 +1,28 @@
+# Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
+
+from dataclasses import dataclass
+
+from typing import List, Tuple
+
+
+@dataclass
+class FwInterfaceConfig:
+    name: str
+    board_ethernet_idx: int
+    ip: str
+    mac: Tuple[int, ...]
+    subnet_bits: int
+    iface_priority: int
+
+    @property
+    def ip_int(self) -> int:
+        import ipaddress
+
+        ip_split = self.ip.split(".")
+        ip_split.reverse()
+        reversed_ip = ".".join(ip_split)
+        return int(ipaddress.IPv4Address(reversed_ip))
+
+    @property
+    def mac_list(self) -> List[int]:
+        return list(self.mac)

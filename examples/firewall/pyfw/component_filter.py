@@ -10,7 +10,7 @@ from acacia import (
     System,
 )
 
-from .sddf import RegionResourceFactory
+from dep.sddf import RegionResourceFactory
 
 from pyfw.util import (
     firewall_queue,
@@ -31,6 +31,8 @@ from pyfw.constants import (
 )
 
 from typing import Optional
+
+from pyfw.interface_config import NetworkInterface
 
 
 def WebserverFilterConfigFactory(
@@ -63,13 +65,13 @@ class Filter:
     def __init__(
         self,
         sdf: System,
-        iface_idx: int,
+        iface: NetworkInterface,
         protocol: int,
         priority: int,
         budget: int = 20000,
     ) -> None:
 
-        self._iface_idx = iface_idx
+        self._iface = iface
         self._protocol = protocol
         self._webserver_config: Optional[ConfigStruct] = None
         self._router_config: Optional[ConfigStruct] = None
@@ -80,8 +82,8 @@ class Filter:
 
         self.filter = ProtectionDomain(
             sdf,
-            f"{proto_name}_filter{self._iface_idx}",
-            f"{proto_name}_filter{self._iface_idx}.elf",
+            f"{proto_name}_filter{self.iface.iface_idx}",
+            f"{proto_name}_filter{self.iface.iface_idx}.elf",
             scheduling=SchedulingProperties(priority, budget),
         )
 
@@ -91,7 +93,9 @@ class Filter:
             "instances_" + self.name,
             filter_instances_region.region_size,
         )
-        Filter.instance_regions[self._protocol][self._iface_idx] = local_instance_mr
+        Filter.instance_regions[self._protocol][
+            self.iface.iface_idx
+        ] = local_instance_mr
 
         self._local_instance_map = self.filter.create_automap(
             local_instance_mr, Map.Permissions(r=True, w=True)
@@ -170,7 +174,7 @@ class Filter:
         assert self._icmp_config is not None
 
         filter_config_fields = {
-            "interface": self._iface_idx,
+            "interface": self.iface.iface_idx,
             "router": self._router_config,
             "internal_instances": RegionResourceFactory(self._local_instance_map),
             "external_instances": self._external_instances,
@@ -178,9 +182,11 @@ class Filter:
             "instances_capacity": filter_instances_buffer.capacity,
             "webserver": self._webserver_config,
             "icmp_module": self._icmp_config,
-            "initial_rules": SysConfig.initial_rules()[self._iface_idx][self._protocol],
+            "initial_rules": SysConfig.initial_rules()[self.iface.iface_idx][
+                self._protocol
+            ],
             "num_initial_rules": len(
-                SysConfig.initial_rules()[self._iface_idx][self._protocol]
+                SysConfig.initial_rules()[self.iface.iface_idx][self._protocol]
             ),
         }
 

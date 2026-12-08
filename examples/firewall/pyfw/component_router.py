@@ -8,10 +8,9 @@ from acacia import (
     ProtectionDomain,
     SchedulingProperties,
     System,
-    Subsystem,
 )
 
-from .sddf import RegionResourceFactory
+from dep.sddf import RegionResourceFactory
 
 from pyfw.util import (
     firewall_queue,
@@ -30,8 +29,6 @@ from pyfw.constants import (
     dma_buffer_queue_region,
     FwRoutingEntryFactory,
 )
-
-from pyfw.component_fw_interface import FirewallInterface
 
 from typing import Optional
 
@@ -57,8 +54,6 @@ class Router:
         priority: int = 97,
         budget: int = 20000,
     ) -> None:
-        super().__init__(sdf, "routing", clients_allowed=False)
-
         self._iface_rx_free: list[Optional[ConfigStruct]] = [
             None
         ] * SysConfig.num_interfaces()

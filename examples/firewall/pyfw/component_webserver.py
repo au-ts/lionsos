@@ -8,12 +8,11 @@ from acacia import (
     System,
 )
 
-from .sddf import RegionResourceFactory
+from dep.sddf import RegionResourceFactory
 
 from pyfw.constants import SysConfig
 
-from pyfw.component_fw_interface import FirewallInterface
-from pyfw.component_router import Router
+from pyfw.component_interface import FirewallInterface
 
 from typing import Optional
 

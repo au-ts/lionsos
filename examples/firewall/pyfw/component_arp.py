@@ -10,7 +10,7 @@ from acacia import (
     System,
 )
 
-from .sddf import RegionResourceFactory
+from dep.sddf import RegionResourceFactory
 
 from pyfw.util import (
     firewall_queue,
@@ -23,7 +23,7 @@ from pyfw.constants import (
     arp_queue_region,
 )
 
-from pyfw.component_net_interface import NetworkInterface
+from pyfw.interface_config import NetworkInterface
 
 
 def ArpConnectionFactory(
