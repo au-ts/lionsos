@@ -230,7 +230,8 @@ void init(void) {
 
     i2c_enabled = i2c_config_check_magic(&i2c_config);
     if (i2c_enabled) {
-        i2c_queue_handle = i2c_queue_init(i2c_config.virt.req_queue.vaddr, i2c_config.virt.resp_queue.vaddr);
+        i2c_queue_handle = i2c_queue_init(i2c_config.virt.req_queue.vaddr, i2c_config.virt.num_req_buffers,
+                                          i2c_config.virt.resp_queue.vaddr, i2c_config.virt.num_resp_buffers);
         int ret = libi2c_init(&libi2c_config, &i2c_queue_handle);
         assert(ret == 0);
     }
