@@ -17,9 +17,14 @@ from acacia import (
     build_hook,
 )
 from acacia_sddf.blk import sDDFBlk
+from acacia_sddf.ipstacks import sDDFLWIP
+from acacia_sddf.net import sDDFEthernet, sDDFMAC
 from acacia_sddf.sddf import RegionResourceFactory
+from acacia_sddf.serial import sDDFSerial
+from acacia_sddf.timer import sDDFTimer
 
 FS_PROTOCOL_MAGIC = "LionsOS" + chr(0x1)
+NFS_PROTOCOL_MAGIC = "LionsOS" + chr(0x2)
 
 FS_DATA_SIZE = 1024 * 1024 * 64
 FS_COMMAND_QUEUE_SIZE = 0x8000
@@ -27,6 +32,10 @@ FS_COMPLETION_QUEUE_SIZE = 0x8000
 FS_QUEUE_LEN = 512
 
 FAT_WORKER_THREAD_STACK_SIZE = 0x40000
+
+# webserver/kitty previously set this but done here now because
+# this is where the server PD is created
+NFS_STACK_SIZE = 0x10000
 
 
 @dataclass(frozen=True)
@@ -180,3 +189,53 @@ class Fat(FileSystem):
                 Map.Permissions(r=True, w=True),
             )
             stack_map.setvar_vaddr = f"worker_thread_stack_{num}"
+
+
+class Nfs(FileSystem):
+    def __init__(
+        self,
+        sdf: System,
+        client: ProtectionDomain,
+        net: sDDFEthernet,
+        net_copier: ProtectionDomain,
+        serial: sDDFSerial,
+        timer: sDDFTimer,
+        server: str,
+        export_path: str,
+        prio: int,
+        mac_addr: Optional[sDDFMAC] = None,
+        name: str = "nfs",
+        elf: str = "nfs.elf",
+        cpu: Optional[int] = None,
+    ) -> None:
+        fs = ProtectionDomain(
+            sdf,
+            name,
+            elf,
+            scheduling=SchedulingProperties(prio),
+            cpu=cpu,
+            stack_size=NFS_STACK_SIZE,
+        )
+        super().__init__(sdf, fs, client)
+
+        self.server = server
+        self.export_path = export_path
+
+        # NFS depends on being connected via the network, serial, and timer subsystems.
+        net.add_client(self.fs, copier=net_copier, mac_addr=mac_addr)
+        sDDFLWIP(net, self.fs)
+        serial.add_client(self.fs)
+        timer.add_client(self.fs)
+
+    def generate_config_structs(self) -> List[ConfigStruct]:
+        nfs_config = ConfigStruct(
+            {
+                "magic": NFS_PROTOCOL_MAGIC,
+                "server": self.server,
+                "export": self.export_path,
+            },
+            type_name="nfs_config_t",
+            section_name="nfs_config",
+            target_file=self.fs.prog_image,
+        )
+        return super().generate_config_structs() + [nfs_config]
