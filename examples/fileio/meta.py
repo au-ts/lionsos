@@ -1,8 +1,10 @@
 # Copyright 2025, UNSW
 # SPDX-License-Identifier: BSD-2-Clause
 import argparse
+
 from acacia import DeviceTreeBlob, ProtectionDomain, System
 from acacia_sddf import BOARDS, sDDFBlk, sDDFSerial, sDDFTimer
+
 from acacia_lionsos import Fat
 
 

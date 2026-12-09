@@ -4,18 +4,8 @@
 from dataclasses import dataclass
 from typing import List, Optional
 
-from acacia import (
-    Channel,
-    ConfigStruct,
-    Map,
-    MemoryRegion,
-    ProtectionDomain,
-    SchedulingProperties,
-    Subsystem,
-    SubsystemBuildError,
-    System,
-    build_hook,
-)
+from acacia import (Channel, ConfigStruct, Map, MemoryRegion, ProtectionDomain,
+                    Subsystem, SubsystemBuildError, System, build_hook)
 from acacia_sddf.blk import sDDFBlk
 from acacia_sddf.ipstacks import sDDFLWIP
 from acacia_sddf.net import sDDFEthernet, sDDFMAC
@@ -27,6 +17,7 @@ FS_PROTOCOL_MAGIC = "LionsOS" + chr(0x1)
 NFS_PROTOCOL_MAGIC = "LionsOS" + chr(0x2)
 
 FS_DATA_SIZE = 1024 * 1024 * 64
+# TODO: do the queue sizes need to be the same?
 FS_COMMAND_QUEUE_SIZE = 0x8000
 FS_COMPLETION_QUEUE_SIZE = 0x8000
 FS_QUEUE_LEN = 512
@@ -51,6 +42,7 @@ class _FsConnectionResource:
                 "command_queue": RegionResourceFactory(self.command_queue),
                 "completion_queue": RegionResourceFactory(self.completion_queue),
                 "share": RegionResourceFactory(self.share),
+                # TODO: currently unused in the FS implementation
                 "queue_len": FS_QUEUE_LEN,
                 "id": self.ch_id,
             },
@@ -59,28 +51,32 @@ class _FsConnectionResource:
 
 
 class FileSystem(Subsystem):
+    """
+    Abstract base class for LionsOS file system subsystems.
+
+    Connects a file system PD to a single client PD using the LionsOS file
+    system protocol. Use a concrete subclass such as Fat or Nfs, or subclass
+    this to add a new file system. The client must have a lower priority than
+    the file system PD.
+    """
+
     def __init__(
         self,
         sdf: System,
         fs: ProtectionDomain,
         client: ProtectionDomain,
-        data_mr: Optional[MemoryRegion] = None,
         data_size: int = FS_DATA_SIZE,
         command_queue_size: int = FS_COMMAND_QUEUE_SIZE,
         completion_queue_size: int = FS_COMPLETION_QUEUE_SIZE,
-    ) -> None:
-        if fs.name == client.name:
-            raise ValueError(
-                f"Invalid file system client, same name as file system PD '{client.name}'"
-            )
+    ):
+        if fs is client:
+            raise ValueError(f"Client cannot be the same PD as the file system PD")
 
         super().__init__(sdf, f"fs_{fs.name}", clients_allowed=False)
 
         self.fs = fs
         self.client = client
-        self.data_mr = data_mr
         self.data_size = data_size
-        # TODO: ported from lionsos.zig but not sure these make sense, since fs/protocol.h hard codes FS_QUEUE_CAPACITY=511.
         self.command_queue_size = command_queue_size
         self.completion_queue_size = completion_queue_size
         self._server_client_conn: Optional[_FsConnectionResource] = None
@@ -90,7 +86,7 @@ class FileSystem(Subsystem):
     def connect(self) -> None:
         if self.client.priority >= self.fs.priority:
             raise SubsystemBuildError(
-                f"Client {self.client} has a priority higher than file system's ({self.fs.priority})!"
+                f"Client {self.client} has a priority greater than or equal to file system's ({self.fs.priority})!"
             )
 
         fs_command_queue = MemoryRegion(
@@ -99,13 +95,7 @@ class FileSystem(Subsystem):
         fs_completion_queue = MemoryRegion(
             self.sdf, f"fs_{self.fs.name}_completion_queue", self.completion_queue_size
         )
-        fs_share = (
-            self.data_mr
-            if self.data_mr is not None
-            else MemoryRegion(self.sdf, f"fs_{self.fs.name}_share", self.data_size)
-        )
-
-        rw = Map.Permissions(r=True, w=True)
+        fs_share = MemoryRegion(self.sdf, f"fs_{self.fs.name}_share", self.data_size)
 
         ch = Channel(
             self.sdf,
@@ -114,15 +104,15 @@ class FileSystem(Subsystem):
         )
 
         self._server_client_conn = _FsConnectionResource(
-            command_queue=self.fs.create_automap(fs_command_queue, rw),
-            completion_queue=self.fs.create_automap(fs_completion_queue, rw),
-            share=self.fs.create_automap(fs_share, rw),
+            command_queue=self.fs.create_automap(fs_command_queue, "rw"),
+            completion_queue=self.fs.create_automap(fs_completion_queue, "rw"),
+            share=self.fs.create_automap(fs_share, "rw"),
             ch_id=ch.id_for_pd(self.fs),
         )
         self._client_server_conn = _FsConnectionResource(
-            command_queue=self.client.create_automap(fs_command_queue, rw),
-            completion_queue=self.client.create_automap(fs_completion_queue, rw),
-            share=self.client.create_automap(fs_share, rw),
+            command_queue=self.client.create_automap(fs_command_queue, "rw"),
+            completion_queue=self.client.create_automap(fs_completion_queue, "rw"),
+            share=self.client.create_automap(fs_share, "rw"),
             ch_id=ch.id_for_pd(self.client),
         )
 
@@ -152,6 +142,14 @@ class FileSystem(Subsystem):
 
 
 class Fat(FileSystem):
+    """
+    A FAT file system subsystem backed by a block device partition.
+
+    Pass a client PD and an existing sDDFBlk subsystem with the partition
+    number to use. Creates the FAT PD, sets up its worker stacks, and
+    connects it to the client and block device.
+    """
+
     def __init__(
         self,
         sdf: System,
@@ -162,15 +160,12 @@ class Fat(FileSystem):
         name: str = "fatfs",
         elf: str = "fat.elf",
         cpu: Optional[int] = None,
-    ) -> None:
-        if partition < 0:
-            raise ValueError(f"Partition number cannot be negative; got '{partition}'")
-
+    ):
         fs = ProtectionDomain(
             sdf,
             name,
             elf,
-            scheduling=SchedulingProperties(prio),
+            priority=prio,
             cpu=cpu,
         )
         super().__init__(sdf, fs, client)
@@ -186,12 +181,20 @@ class Fat(FileSystem):
             )
             stack_map = self.fs.create_automap(
                 stack_mr,
-                Map.Permissions(r=True, w=True),
+                "rw",
             )
             stack_map.setvar_vaddr = f"worker_thread_stack_{num}"
 
 
 class Nfs(FileSystem):
+    """
+    An NFS file system subsystem.
+
+    Pass a client PD, existing network (with a copier PD), serial, and timer
+    subsystems, and the NFS server and export path. Creates the NFS PD and
+    connects it to the client, lwIP, and those subsystems.
+    """
+
     def __init__(
         self,
         sdf: System,
@@ -200,25 +203,25 @@ class Nfs(FileSystem):
         net_copier: ProtectionDomain,
         serial: sDDFSerial,
         timer: sDDFTimer,
-        server: str,
+        nfs_host: str,
         export_path: str,
         prio: int,
         mac_addr: Optional[sDDFMAC] = None,
         name: str = "nfs",
         elf: str = "nfs.elf",
         cpu: Optional[int] = None,
-    ) -> None:
+    ):
         fs = ProtectionDomain(
             sdf,
             name,
             elf,
-            scheduling=SchedulingProperties(prio),
+            priority=prio,
             cpu=cpu,
             stack_size=NFS_STACK_SIZE,
         )
         super().__init__(sdf, fs, client)
 
-        self.server = server
+        self.nfs_host = nfs_host
         self.export_path = export_path
 
         # NFS depends on being connected via the network, serial, and timer subsystems.
@@ -231,7 +234,8 @@ class Nfs(FileSystem):
         nfs_config = ConfigStruct(
             {
                 "magic": NFS_PROTOCOL_MAGIC,
-                "server": self.server,
+                # TODO: components/fs/nfs/config.h calls this "server"
+                "server": self.nfs_host,
                 "export": self.export_path,
             },
             type_name="nfs_config_t",
