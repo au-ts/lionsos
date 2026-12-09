@@ -13,7 +13,7 @@
 static char LIONS_NFS_MAGIC[LIONS_NFS_MAGIC_LEN] = { 'L', 'i', 'o', 'n', 's', 'O', 'S', 0x2 };
 
 typedef struct nfs_config {
-    char magic[LIONS_NFS_MAGIC_LEN];
+    char magic[LIONS_NFS_MAGIC_LEN + 1];
     char server[LIONS_NFS_SERVER_URL_LEN_MAX];
     char export[LIONS_NFS_EXPORT_PATH_LEN_MAX];
 } nfs_config_t;
