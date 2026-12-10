@@ -7,11 +7,18 @@ import subprocess
 from typing import Optional
 
 from acacia import (
+    ConfigStruct,
+    Map,
     MemoryRegion,
+    ProtectionDomain,
     System,
 )
 
-from dep.sddf.acacia_sddf import sDDFEthernet
+from dep.sddf.acacia_sddf import (
+    sDDFEthernet,
+    RegionResourceFactory,
+    DeviceRegionResourceFactory,
+)
 
 from pyfw.component_arp import ArpRequester, ArpResponder
 from pyfw.component_filter import Filter
@@ -23,6 +30,13 @@ from pyfw.constants import (
     max_priority_interface_pd,
     dma_buffer_region,
     dma_buffer_queue,
+    dma_buffer_queue_region,
+)
+
+from pyfw.util import (
+    firewall_queue,
+    FwConnectionResourceFactory,
+    FwDataConnectionResourceFactory,
 )
 
 # Number of PDs associated with an interface, excluding filters:
@@ -35,8 +49,15 @@ class FwInterface(FwInterfaceConfig):
     # TODO: Maybe better way to access this than directly
     _fw_interfaces: dict[int, FwInterface] = {}
 
+    # TODO: Perhaps better way to reason about events in the future
     def fw_interfaces_initialised() -> bool:
         return len(FwInterface._fw_interfaces) == SysConfig.num_interfaces()
+
+    def fw_interfaces_constructed() -> bool:
+        return FwInterface.fw_interfaces_initialised() and all(
+            iface.fw_interface_constructed()
+            for iface in FwInterface._fw_interfaces.values()
+        )
 
     def __init__(
         self,
@@ -51,6 +72,7 @@ class FwInterface(FwInterfaceConfig):
 
         self.sdf = sdf
         self.iface_idx = iface_idx
+        self._rx_dma_mr = Optional[MemoryRegion]
         self._sddf_net: Optional[sDDFEthernet] = None
         self._arp_requester: Optional[ArpRequester] = None
         self._arp_responder: Optional[ArpResponder] = None
@@ -60,6 +82,10 @@ class FwInterface(FwInterfaceConfig):
         }
         self._max_priority: Optional[int] = None
         self.num_interface_pds = NUM_FIXED_INTERFACE_PDS + len(self._filters)
+
+        self._net_client_protocols: list[tuple[int, int]] = []
+        self._rx_free_client_configs: list[ConfigStruct] = []
+        self._tx_active_client_configs: list[ConfigStruct] = []
 
         FwInterface._fw_interfaces[self.iface_idx] = self
 
@@ -138,7 +164,7 @@ class FwInterface(FwInterfaceConfig):
         ), "Firewall interfaces must only be constructed once"
 
         # Create a memory region for the network interface to receive packets in
-        rx_dma_mr = MemoryRegion(
+        self._rx_dma_mr = MemoryRegion(
             self.sdf,
             f"rx_dma_region{self.iface_idx}",
             dma_buffer_region.region_size,
@@ -160,7 +186,7 @@ class FwInterface(FwInterfaceConfig):
             virt_tx_prio=self.tx_virtualiser_priority,
             virt_rx_prio=self.rx_virtualiser_priority,
             rx_buffers=dma_buffer_queue.capacity,
-            rx_dma_mr=rx_dma_mr,
+            rx_dma_mr=self._rx_dma_mr,
             virt_tx_elf=f"firewall_network_virt_tx{self.iface_idx}.elf",
             virt_rx_elf=f"firewall_network_virt_rx{self.iface_idx}.elf",
             driver_elf=f"eth_driver{self.iface_idx}.elf",
@@ -182,3 +208,129 @@ class FwInterface(FwInterfaceConfig):
             assert subprocess.run(["mkdir", out_path]).returncode == 0
 
         return out_path
+
+    def add_net_client(
+        self, client: ProtectionDomain, eth_type: int, sub_type: int, tx: bool = False
+    ) -> None:
+        """
+        Add an sDDF net client to the interface. Received traffic matching
+        `eth_type` and `sub_type` will be forwarded to the client.
+        """
+        # Ensure traffic type is unique
+        assert (eth_type, sub_type) not in self._net_client_protocols
+
+        self._sddf_net.add_client(client, tx)
+        self._net_client_protocols.append((eth_type, sub_type))
+
+    def add_rx_free_client(
+        self,
+        client: ProtectionDomain,
+    ) -> ConfigStruct:
+        """
+        Add a client that can return Rx DMA buffers. Create a queue for `client`
+        to return DMA buffers to the Rx virtualiser. Returns the client's side
+        of the connection.
+        """
+        rx_virt_queue_map, client_queue_map, ch = firewall_queue(
+            self._sddf_net.virt_rx,
+            client,
+            "fw_queue_",
+            dma_buffer_queue_region.region_size,
+        )
+
+        self._rx_free_client_configs.append(
+            FwConnectionResourceFactory(
+                rx_virt_queue_map,
+                dma_buffer_queue.capacity,
+                ch.id_for_pd(self._sddf_net.virt_rx),
+            )
+        )
+
+        return FwConnectionResourceFactory(
+            client_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(client)
+        )
+
+    def add_tx_active_client(self, client: ProtectionDomain) -> ConfigStruct:
+        """
+        Add a client that can transmit packets out the interface. Returns the
+        client's side of the connection.
+        """
+        tx_virt_queue_map, client_queue_map, ch = firewall_queue(
+            self._sddf_net.virt_tx,
+            client,
+            "fw_queue_",
+            dma_buffer_queue_region.region_size,
+        )
+
+        self._tx_active_client_configs.append(
+            FwConnectionResourceFactory(
+                tx_virt_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(self.virt_tx)
+            )
+        )
+
+        return FwConnectionResourceFactory(
+            client_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(client)
+        )
+
+    def generate_config_structs(self) -> list[ConfigStruct]:
+        assert FwInterface.fw_interfaces_constructed()
+
+        # Ensure all net clients have a corresponding protocol pair, so traffic
+        # can be forwarded to them
+        assert len(self._net_client_protocols) == len(self._sddf_net.clients)
+        fw_rx_virtualiser_config_fields = {
+            "interface": self.iface_idx,
+            "active_client_ethtypes": [
+                eth_type for eth_type, _ in self._net_client_protocols
+            ],
+            "active_client_subtypes": [
+                sub_type for _, sub_type in self._net_client_protocols
+            ],
+            "free_clients": self._rx_free_client_configs,
+            "num_free_clients": len(self._rx_free_client_configs),
+        }
+
+        fw_rx_virtualiser_config = ConfigStruct(
+            fw_rx_virtualiser_config_fields,
+            "fw_net_virt_rx_config_t",
+            # TODO: These will need to be updated to PD later
+            target_file=self._sddf_net.virt_rx,
+            section_name="fw_net_virt_rx_config",
+        )
+
+        # Tx virtualiser must have access to all Rx DMA regions, and queues with
+        # Rx virtualisers to return buffers
+        data_region_configs: list[ConfigStruct] = []
+        virt_tx_free_configs: list[ConfigStruct] = []
+        for _, iface in self._fw_interfaces:
+            data_map = self._sddf_net.virt_tx.create_automap(
+                iface._rx_dma_mr, Map.Permissions(r=True, w=True)
+            )
+            device_region_config = DeviceRegionResourceFactory(
+                RegionResourceFactory(data_map), iface._rx_dma_mr.paddr
+            )
+            data_region_configs.append(device_region_config)
+            data_connection_config = FwDataConnectionResourceFactory(
+                iface.add_rx_free_client(self._sddf_net.virt_tx),
+                device_region_config,
+            )
+            virt_tx_free_configs.append(data_connection_config)
+
+        virt_tx_config_fields = {
+            "interface": self._iface.index,
+            "active_clients": self._tx_active_client_configs,
+            "num_active_clients": len(self._tx_active_client_configs),
+            "data_regions": data_region_configs,
+            "num_data_regions": len(data_region_configs),
+            "free_clients": virt_tx_free_configs,
+            "num_free_clients": len(virt_tx_free_configs),
+        }
+
+        virt_tx_config = ConfigStruct(
+            virt_tx_config_fields,
+            "fw_net_virt_tx_config_t",
+            target_file=self.virt_tx.prog_image,
+            section_name="fw_net_virt_tx_config",
+        )
+
+        return [fw_rx_virtualiser_config, virt_tx_config]

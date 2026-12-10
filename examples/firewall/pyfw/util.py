@@ -50,3 +50,12 @@ def FwConnectionResourceFactory(queue: Map, capacity: int, ch: int) -> ConfigStr
         {"queue": RegionResourceFactory(queue), "capacity": capacity, "ch": ch},
         "fw_connection_resource_t",
     )
+
+
+def FwDataConnectionResourceFactory(
+    fw_connection_config: ConfigStruct, device_region_config: ConfigStruct
+) -> ConfigStruct:
+    return ConfigStruct(
+        {"conn": fw_connection_config, "data": device_region_config},
+        "fw_data_connection_resource_t",
+    )
