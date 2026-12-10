@@ -12,7 +12,6 @@ on:
 env:
   MICROKIT_VERSION: 2.3.1
   MICROKIT_URL: https://github.com/seL4/microkit/releases/download/2.3.1/
-  SDFGEN_VERSION: 0.35.0
 
 jobs:
   build_examples_linux_x86_64:
@@ -35,7 +34,6 @@ jobs:
       - name: Setup pyenv
         run: |
           python3 -m venv venv
-          ./venv/bin/pip install --upgrade sdfgen==${{ env.SDFGEN_VERSION }}
           ./venv/bin/pip install git+https://github.com/au-ts/microkit_acacia
       - name: Build and run examples
         run: ./ci/examples.sh ${PWD} ${PWD}/microkit-sdk-${{ env.MICROKIT_VERSION }}
