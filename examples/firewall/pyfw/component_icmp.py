@@ -7,15 +7,16 @@ from acacia import (
     System,
 )
 
+from pyfw.interface_config import FwInterfaceConfig
+
+from pyfw.memory_layout import (
+    icmp_queue_buffer,
+    icmp_queue_region,
+)
+
 from pyfw.util import (
     firewall_queue,
     FwConnectionResourceFactory,
-)
-
-from pyfw.constants import (
-    SysConfig,
-    icmp_queue_buffer,
-    icmp_queue_region,
 )
 
 from typing import Optional
@@ -27,14 +28,14 @@ class IcmpModule:
     def __init__(
         self,
         sdf: System,
+        interfaces: list[FwInterfaceConfig],
         priority: int = 100,
         budget: int = 20000,
     ) -> None:
 
+        self._interfaces = interfaces
         self._router_config: Optional[ConfigStruct] = None
-        self._filter_configs: list[list[ConfigStruct]] = [
-            [] for _ in range(SysConfig.num_interfaces)
-        ]
+        self._filter_configs: list[list[ConfigStruct]] = [[] * len(self._interfaces)]
 
         self.icmp_module = ProtectionDomain(
             sdf,
@@ -71,7 +72,7 @@ class IcmpModule:
         Create an ICMP request queue between a filter and the ICMP module.
         Returns the filter's side of the connection.
         """
-        assert iface_idx < SysConfig.num_interfaces
+        assert iface_idx < len(self._interfaces)
 
         icmp_queue_map, filter_queue_map, ch = firewall_queue(
             self.icmp_module,
@@ -103,9 +104,9 @@ class IcmpModule:
                         "num_filters": len(self._filter_configs[idx]),
                     }
                 )
-                for idx, iface in enumerate(SysConfig.interfaces())
+                for idx, iface in enumerate(self._interfaces)
             ],
-            "num_interfaces": SysConfig.num_interfaces,
+            "num_interfaces": len(self._interfaces),
             "router": self._router_config,
         }
 

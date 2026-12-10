@@ -1,8 +1,8 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
 from acacia import (
-    ConfigStruct,
     Channel,
+    ConfigStruct,
     Map,
     MemoryRegion,
     ProtectionDomain,
@@ -12,27 +12,26 @@ from acacia import (
 
 from dep.sddf import RegionResourceFactory
 
-from pyfw.util import (
-    firewall_queue,
-    FwConnectionResourceFactory,
-)
+from pyfw.constants import supported_filter_actions, supported_protocols
 
-from pyfw.constants import (
-    SysConfig,
-    supported_protocols,
-    supported_filter_actions,
+from pyfw.interface_config import NetworkInterface
+
+from pyfw.memory_layout import (
+    dma_buffer_queue,
+    dma_buffer_queue_region,
     filter_instances_buffer,
     filter_instances_region,
     filter_rules_buffer,
     filter_rules_region,
     filter_rule_bitmap_region,
-    dma_buffer_queue,
-    dma_buffer_queue_region,
+)
+
+from pyfw.util import (
+    firewall_queue,
+    FwConnectionResourceFactory,
 )
 
 from typing import Optional
-
-from pyfw.interface_config import NetworkInterface
 
 
 def WebserverFilterConfigFactory(
@@ -67,18 +66,25 @@ class Filter:
         sdf: System,
         iface: NetworkInterface,
         protocol: int,
+        initial_rules: list[ConfigStruct],
         priority: int,
         budget: int = 20000,
     ) -> None:
 
         self._iface = iface
         self._protocol = protocol
+        self._initial_rules = initial_rules
         self._webserver_config: Optional[ConfigStruct] = None
         self._router_config: Optional[ConfigStruct] = None
         self._icmp_config: Optional[ConfigStruct] = None
         self._external_instances: list[ConfigStruct] = []
 
         proto_name = supported_protocols[self._protocol]
+
+        assert all(
+            rule.action in supported_filter_actions[self._protocol]
+            for rule in initial_rules
+        )
 
         self.filter = ProtectionDomain(
             sdf,
@@ -182,12 +188,8 @@ class Filter:
             "instances_capacity": filter_instances_buffer.capacity,
             "webserver": self._webserver_config,
             "icmp_module": self._icmp_config,
-            "initial_rules": SysConfig.initial_rules()[self.iface.iface_idx][
-                self._protocol
-            ],
-            "num_initial_rules": len(
-                SysConfig.initial_rules()[self.iface.iface_idx][self._protocol]
-            ),
+            "initial_rules": self._initial_rules,
+            "num_initial_rules": len(self._initial_rules),
         }
 
         return [

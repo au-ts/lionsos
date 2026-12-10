@@ -15,6 +15,7 @@ from acacia import (
 )
 
 from dep.sddf.acacia_sddf import (
+    Board,
     sDDFEthernet,
     RegionResourceFactory,
     DeviceRegionResourceFactory,
@@ -27,7 +28,7 @@ from examples.firewall.pyfw.interface_config import FwInterfaceConfig
 from pyfw.constants import (
     SysConfig,
     supported_protocols,
-    max_priority_interface_pd,
+    MAX_PRIORITY_FIREWALL_PD,
     dma_buffer_region,
     dma_buffer_queue,
     dma_buffer_queue_region,
@@ -62,6 +63,7 @@ class FwInterface(FwInterfaceConfig):
     def __init__(
         self,
         sdf: System,
+        board: Board,
         iface_config: FwInterfaceConfig,
         iface_idx: int,
     ) -> None:
@@ -71,22 +73,19 @@ class FwInterface(FwInterfaceConfig):
         )
 
         self.sdf = sdf
+        self.board = board
         self.iface_idx = iface_idx
         self._rx_dma_mr = Optional[MemoryRegion]
         self._sddf_net: Optional[sDDFEthernet] = None
         self._arp_requester: Optional[ArpRequester] = None
         self._arp_responder: Optional[ArpResponder] = None
-        # TODO: Should have a way of selecting which filter for which interface
-        self._filters: dict[str, Optional[Filter]] = {
-            protocol: None for protocol in supported_protocols
-        }
+        self._filters: dict[str, Filter] = {}
         self._max_priority: Optional[int] = None
-        self.num_interface_pds = NUM_FIXED_INTERFACE_PDS + len(self._filters)
-
         self._net_client_protocols: list[tuple[int, int]] = []
         self._rx_free_client_configs: list[ConfigStruct] = []
         self._tx_active_client_configs: list[ConfigStruct] = []
 
+        self.num_interface_pds = NUM_FIXED_INTERFACE_PDS + len(self._filters)
         FwInterface._fw_interfaces[self.iface_idx] = self
 
     @property
@@ -113,10 +112,10 @@ class FwInterface(FwInterfaceConfig):
         # Re-visit this assumption in the future. Also re-visit when we have
         # multicore support
         assert (
-            higher_priority_pds + self.num_interface_pds < max_priority_interface_pd + 1
+            higher_priority_pds + self.num_interface_pds < MAX_PRIORITY_FIREWALL_PD + 1
         )
 
-        self._max_priority = max_priority_interface_pd - higher_priority_pds
+        self._max_priority = MAX_PRIORITY_FIREWALL_PD - higher_priority_pds
         return self._max_priority
 
     @property
@@ -171,17 +170,16 @@ class FwInterface(FwInterfaceConfig):
             physical=True,
         )
 
-        # TODO: fix Xs
-        # ethernet_node_path = board.ethernet_node_path(iface.board_ethernet_idx)
-        # ethernet_node = dtb.node(ethernet_node_path)
-        # assert ethernet_node is not None, (
-        #     f"Could not find device tree node: {ethernet_node_path}"
-        # )
-        X = None
+        if self.board_ethernet_idx == 0:
+            eth_dev_node_name = "ethernet"
+        else:
+            eth_dev_node_name = f"ethernet{self.board_ethernet_idx}"
+        eth_dev_node = self.board.__getattribute__(eth_dev_node_name)
+
         self._sddf_net = sDDFEthernet(
-            self.sdf,
-            X,
-            X,
+            sdf=self.sdf,
+            dev_compatible=eth_dev_node.compatible,
+            dev_dt_path=eth_dev_node.node_path,
             driver_prio=self.ethernet_driver_priority,
             virt_tx_prio=self.tx_virtualiser_priority,
             virt_rx_prio=self.rx_virtualiser_priority,
@@ -195,9 +193,14 @@ class FwInterface(FwInterfaceConfig):
         self._arp_requester = ArpRequester(self.sdf, self, self.arp_requester_priority)
         self._arp_responder = ArpResponder(self.sdf, self, self.arp_responder_priority)
 
-        for protocol in self._filters:
+        for protocol in self.filter_config:
+            assert protocol in supported_protocols
             self._filters[protocol] = Filter(
-                self.sdf, self.iface_idx, protocol, self.filter_priority(protocol)
+                self.sdf,
+                self,
+                protocol,
+                self.filter_config[protocol],
+                self.filter_priority(protocol),
             )
 
     @property

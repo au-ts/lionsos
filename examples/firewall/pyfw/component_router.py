@@ -10,16 +10,13 @@ from acacia import (
     System,
 )
 
+from pyfw.interface_config import FwInterfaceConfig
+
 from dep.sddf import RegionResourceFactory
 
-from pyfw.util import (
-    firewall_queue,
-    FwConnectionResourceFactory,
-)
+from pyfw.constants import initial_routes
 
-from pyfw.constants import (
-    SysConfig,
-    initial_routes,
+from pyfw.memory_layout import (
     arp_packet_queue_buffer,
     arp_packet_queue_region,
     arp_cache_buffer,
@@ -27,6 +24,11 @@ from pyfw.constants import (
     routing_table_region,
     dma_buffer_queue,
     dma_buffer_queue_region,
+)
+
+from pyfw.util import (
+    firewall_queue,
+    FwConnectionResourceFactory,
     FwRoutingEntryFactory,
 )
 
@@ -51,26 +53,27 @@ class Router:
     def __init__(
         self,
         sdf: System,
+        interfaces: list[FwInterfaceConfig],
         priority: int = 97,
         budget: int = 20000,
     ) -> None:
-        self._iface_rx_free: list[Optional[ConfigStruct]] = [
-            None
-        ] * SysConfig.num_interfaces()
-        self._iface_tx_active: list[Optional[ConfigStruct]] = [
-            None
-        ] * SysConfig.num_interfaces()
-        self._iface_data: list[Optional[ConfigStruct]] = [
-            None
-        ] * SysConfig.num_interfaces()
-        self._iface_arp_conn: list[Optional[ConfigStruct]] = [
-            None
-        ] * SysConfig.num_interfaces()
-        self._iface_arp_cache: list[Optional[ConfigStruct]] = [
-            None
-        ] * SysConfig.num_interfaces()
+        self.sdf = sdf
+        self._interfaces = interfaces
+        self._iface_rx_free: list[Optional[ConfigStruct]] = [None] * len(
+            self._interfaces
+        )
+        self._iface_tx_active: list[Optional[ConfigStruct]] = [None] * len(
+            self._interfaces
+        )
+        self._iface_data: list[Optional[ConfigStruct]] = [None] * len(self._interfaces)
+        self._iface_arp_conn: list[Optional[ConfigStruct]] = [None] * len(
+            self._interfaces
+        )
+        self._iface_arp_cache: list[Optional[ConfigStruct]] = [None] * len(
+            self._interfaces
+        )
         self._iface_filters: list[list[Optional[ConfigStruct]]] = [
-            [] * SysConfig.num_interfaces()
+            [] * len(self._interfaces)
         ]
         self._webserver_config: Optional[Optional[ConfigStruct]] = None
         self._icmp_config: Optional[Optional[ConfigStruct]] = None
@@ -96,12 +99,12 @@ class Router:
         # Initial routes must contain default route
         self._initial_routes = [
             FwRoutingEntryFactory(iface.ip_int, iface.subnet_bits, iface.index, 0)
-            for idx, iface in enumerate(SysConfig.interfaces())
+            for idx, iface in enumerate(self._interfaces)
         ] + initial_routes
 
         # Create packet waiting memory pools
         self._iface_pkt_waiting = []
-        for idx in range(SysConfig.num_interfaces()):
+        for idx in range(len(self._interfaces)):
             packet_waiting_mr = MemoryRegion(
                 self.sdf,
                 f"arp_packet_queue_{self.router.name}{idx}",
@@ -168,32 +171,32 @@ class Router:
         )
 
     def set_rx_free(self, idx: int, rx_free: ConfigStruct):
-        assert idx < SysConfig.num_interfaces() and self._iface_rx_free[idx] == None
+        assert idx < len(self._interfaces) and self._iface_rx_free[idx] == None
         assert rx_free.type_name == "fw_connection_resource_t"
         self._iface_rx_free[idx] = rx_free
 
     def set_tx_active(self, idx: int, tx_active: ConfigStruct):
-        assert idx < SysConfig.num_interfaces() and self._iface_tx_active[idx] == None
+        assert idx < len(self._interfaces) and self._iface_tx_active[idx] == None
         assert tx_active.type_name == "fw_connection_resource_t"
         self._iface_tx_active[idx] = tx_active
 
     def set_data(self, idx: int, data: ConfigStruct):
-        assert idx < SysConfig.num_interfaces() and self._iface_data[idx] == None
+        assert idx < len(self._interfaces) and self._iface_data[idx] == None
         assert data.type_name == "region_resource_t"
         self._iface_data[idx] = data
 
     def set_arp_conn(self, idx: int, arp_conn: ConfigStruct):
-        assert idx < SysConfig.num_interfaces() and self._iface_arp_conn[idx] == None
+        assert idx < len(self._interfaces) and self._iface_arp_conn[idx] == None
         assert arp_conn.type_name == "fw_arp_connection_t"
         self._iface_arp_conn[idx] = arp_conn
 
     def set_arp_cache(self, idx: int, arp_cache: ConfigStruct):
-        assert idx < SysConfig.num_interfaces() and self._iface_arp_cache[idx] == None
+        assert idx < len(self._interfaces) and self._iface_arp_cache[idx] == None
         assert arp_cache.type_name == "region_resource_t"
         self._iface_arp_cache[idx] = arp_cache
 
     def add_filter_conn(self, idx: int, filter_conn: ConfigStruct):
-        assert idx < SysConfig.num_interfaces()
+        assert idx < len(self._interfaces)
         assert filter_conn.type_name == "fw_connection_resource_t"
         assert filter_conn not in self._iface_filters[idx]
         self._iface_filters[idx].append(filter_conn)
@@ -224,7 +227,7 @@ class Router:
                 },
                 "fw_router_interface_t",
             )
-            for idx, iface in enumerate(SysConfig.interfaces())
+            for idx, iface in enumerate(self._interfaces)
         ]
 
         router_config_fields = {

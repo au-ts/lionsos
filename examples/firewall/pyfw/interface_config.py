@@ -1,5 +1,7 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
+from acacia import ConfigStruct
+
 from dataclasses import dataclass
 
 from typing import List, Tuple
@@ -13,6 +15,7 @@ class FwInterfaceConfig:
     mac: Tuple[int, ...]
     subnet_bits: int
     iface_priority: int
+    filter_config: dict[int, list[ConfigStruct]]
 
     @property
     def ip_int(self) -> int:

@@ -10,9 +10,11 @@ from acacia import (
 
 from dep.sddf import RegionResourceFactory
 
-from pyfw.constants import SysConfig
+from pyfw.interface_config import FwInterfaceConfig
 
 from pyfw.component_interface import FirewallInterface
+
+from pyfw.constants import WEBSERVER_TX_IFACE_IDX
 
 from typing import Optional
 
@@ -23,19 +25,19 @@ class Webserver:
     def __init__(
         self,
         sdf: System,
+        interfaces: list[FwInterfaceConfig],
         priority: int = 1,
         budget: int = 20000,
         stack_size: int = 0x10000,
     ) -> None:
+        self._interfaces = interfaces
         self._iface_filters: list[list[Optional[ConfigStruct]]] = [
-            [] * SysConfig.num_interfaces()
+            [] * len(self._interfaces)
         ]
-        self._iface_data: list[Optional[ConfigStruct]] = [
-            None
-        ] * SysConfig.num_interfaces()
-        self._iface_rx_free: list[Optional[ConfigStruct]] = [
-            None
-        ] * SysConfig.num_interfaces()
+        self._iface_data: list[Optional[ConfigStruct]] = [None] * len(self._interfaces)
+        self._iface_rx_free: list[Optional[ConfigStruct]] = [None] * len(
+            self._interfaces
+        )
         self._router_config: Optional[ConfigStruct] = None
         self._arp_conn: Optional[ConfigStruct] = None
 
@@ -57,7 +59,7 @@ class Webserver:
         # Each interface should only be connected once
         assert iface.index not in self._interface_configs
 
-        if iface.index == SysConfig.webserver_tx_interface_idx():
+        if iface.index == WEBSERVER_TX_IFACE_IDX:
             assert self._arp_queue_config is None
             self._arp_queue_config = iface.arp.add_client(self.webserver)
 
@@ -82,18 +84,18 @@ class Webserver:
         )
 
     def add_filter_config(self, idx: int, filter_config: ConfigStruct):
-        assert idx < SysConfig.num_interfaces()
+        assert idx < len(self._interfaces)
         assert filter_config.type_name == "fw_webserver_filter_config_t"
         assert filter_config not in self._iface_filters[idx]
         self._iface_filters[idx].append(filter_config)
 
     def set_data(self, idx: int, data: ConfigStruct):
-        assert idx < SysConfig.num_interfaces() and self._iface_data[idx] == None
+        assert idx < len(self._interfaces) and self._iface_data[idx] == None
         assert data.type_name == "region_resource_t"
         self._iface_data[idx] = data
 
     def set_rx_free(self, idx: int, rx_free: ConfigStruct):
-        assert idx < SysConfig.num_interfaces() and self._iface_rx_free[idx] == None
+        assert idx < len(self._interfaces) and self._iface_rx_free[idx] == None
         assert rx_free.type_name == "fw_connection_resource_t"
         self._iface_rx_free[idx] = rx_free
 
@@ -121,7 +123,7 @@ class Webserver:
                 },
                 type_name="fw_webserver_interface_config_t",
             )
-            for idx, iface in enumerate(SysConfig.interfaces())
+            for idx, iface in enumerate(self._interfaces)
         ]
 
         webserver_config_fields = {
@@ -129,7 +131,7 @@ class Webserver:
             "num_interfaces": len(interface_configs),
             "router": self._router_config,
             "arp_queue": self._arp_conn,
-            "tx_interface": SysConfig.webserver_tx_interface_idx(),
+            "tx_interface": WEBSERVER_TX_IFACE_IDX,
         }
 
         return [

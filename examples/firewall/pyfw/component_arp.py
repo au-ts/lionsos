@@ -16,7 +16,7 @@ from pyfw.util import (
     firewall_queue,
 )
 
-from pyfw.constants import (
+from pyfw.memory_layout import (
     arp_cache_buffer,
     arp_cache_region,
     arp_queue_buffer,
