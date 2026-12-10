@@ -36,6 +36,7 @@ jobs:
         run: |
           python3 -m venv venv
           ./venv/bin/pip install --upgrade sdfgen==${{ env.SDFGEN_VERSION }}
+          ./venv/bin/pip install git+https://github.com/au-ts/microkit_acacia
       - name: Build and run examples
         run: ./ci/examples.sh ${PWD} ${PWD}/microkit-sdk-${{ env.MICROKIT_VERSION }}
         shell: bash
