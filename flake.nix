@@ -7,12 +7,11 @@
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
-    zig-overlay.url = "github:mitchellh/zig-overlay";
-    sdfgen.url = "github:au-ts/microkit_sdf_gen/0.35.1";
-    sdfgen.inputs.nixpkgs.follows = "nixpkgs";
+    acacia.url = "github:au-ts/microkit_acacia/main";
+    acacia.flake = false;
   };
 
-  outputs = { nixpkgs, zig-overlay, sdfgen, ... }:
+  outputs = { nixpkgs, acacia, ... }:
     let
       microkit-version = "2.3.1";
       microkit-url = "https://github.com/seL4/microkit/releases/download/2.3.1/";
@@ -44,12 +43,13 @@
               };
 
               llvm = pkgs.llvmPackages_18;
-              zig = zig-overlay.packages.${system}."0.15.1";
 
-              pysdfgen = sdfgen.packages.${system}.pysdfgen.override { zig = zig; pythonPackages = pkgs.python312Packages; };
+              mk_acacia = pkgs.callPackage "${acacia}/package.nix" {
+                python3Packages = pkgs.python312Packages;
+              };
 
               pythonTool = pkgs.python312.withPackages (ps: [
-                pysdfgen
+                mk_acacia
               ]);
             in
             # mkShellNoCC, because we do not want the cc from stdenv to leak into this shell
