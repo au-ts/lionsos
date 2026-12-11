@@ -6,9 +6,9 @@
   description = "A flake for building LionsOS";
 
   inputs = {
-    nixpkgs.url = "github:NixOS/nixpkgs/nixos-25.05";
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     zig-overlay.url = "github:mitchellh/zig-overlay";
-    sdfgen.url = "github:au-ts/microkit_sdf_gen/0.35.0";
+    sdfgen.url = "github:au-ts/microkit_sdf_gen/0.35.1";
     sdfgen.inputs.nixpkgs.follows = "nixpkgs";
   };
 
@@ -82,6 +82,11 @@
                 }.${system} or (throw "Unsupported system: ${system}");
               };
 
+              # Needed to build mpy-cross on macOS.
+              # We put this in buildInputs because the compiler needs SDKROOT,
+              # but nativeBuildInputs exports SDKROOT_FOR_BUILD.
+              buildInputs = pkgs.lib.optionals pkgs.stdenv.isDarwin [ pkgs.apple-sdk ];
+
               nativeBuildInputs = with pkgs; [
                 git
                 qemu
@@ -106,7 +111,7 @@
 
                 (symlinkJoin {
                   name = "clang-complete";
-                  paths = llvm.clang-unwrapped.all;
+                  paths = [ llvm.clang-unwrapped.out llvm.clang-unwrapped.lib llvm.clang-unwrapped.python ];
 
                   # Clang searches up from the directory where it sits to find its built-in
                   # headers. The `symlinkJoin` creates a symlink to the clang binary, and that
