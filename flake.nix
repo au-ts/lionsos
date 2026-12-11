@@ -100,7 +100,7 @@
                 perl
                 dtc
                 pythonTool
-                # for mypy-cross
+                # for mpy-cross
                 gcc
                 # for libnfs
                 cmake
