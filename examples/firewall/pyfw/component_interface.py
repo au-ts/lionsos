@@ -29,8 +29,10 @@ from pyfw.constants import (
     SysConfig,
     supported_protocols,
     MAX_PRIORITY_FIREWALL_PD,
+)
+
+from pyfw.data_structures import (
     dma_buffer_region,
-    dma_buffer_queue,
     dma_buffer_queue_region,
 )
 
@@ -166,7 +168,7 @@ class FwInterface(FwInterfaceConfig):
         self._rx_dma_mr = MemoryRegion(
             self.sdf,
             f"rx_dma_region{self.iface_idx}",
-            dma_buffer_region.region_size,
+            dma_buffer_region.size,
             physical=True,
         )
 
@@ -183,7 +185,7 @@ class FwInterface(FwInterfaceConfig):
             driver_prio=self.ethernet_driver_priority,
             virt_tx_prio=self.tx_virtualiser_priority,
             virt_rx_prio=self.rx_virtualiser_priority,
-            rx_buffers=dma_buffer_queue.capacity,
+            rx_buffers=dma_buffer_queue_region.capacity,
             rx_dma_mr=self._rx_dma_mr,
             virt_tx_elf=f"firewall_network_virt_tx{self.iface_idx}.elf",
             virt_rx_elf=f"firewall_network_virt_rx{self.iface_idx}.elf",
@@ -238,19 +240,19 @@ class FwInterface(FwInterfaceConfig):
             self._sddf_net.virt_rx,
             client,
             "fw_queue_",
-            dma_buffer_queue_region.region_size,
+            dma_buffer_queue_region.size,
         )
 
         self._rx_free_client_configs.append(
             FwConnectionResourceFactory(
                 rx_virt_queue_map,
-                dma_buffer_queue.capacity,
+                dma_buffer_queue_region.capacity,
                 ch.id_for_pd(self._sddf_net.virt_rx),
             )
         )
 
         return FwConnectionResourceFactory(
-            client_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(client)
+            client_queue_map, dma_buffer_queue_region.capacity, ch.id_for_pd(client)
         )
 
     def add_tx_active_client(self, client: ProtectionDomain) -> ConfigStruct:
@@ -262,17 +264,19 @@ class FwInterface(FwInterfaceConfig):
             self._sddf_net.virt_tx,
             client,
             "fw_queue_",
-            dma_buffer_queue_region.region_size,
+            dma_buffer_queue_region.size,
         )
 
         self._tx_active_client_configs.append(
             FwConnectionResourceFactory(
-                tx_virt_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(self.virt_tx)
+                tx_virt_queue_map,
+                dma_buffer_queue_region.capacity,
+                ch.id_for_pd(self.virt_tx),
             )
         )
 
         return FwConnectionResourceFactory(
-            client_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(client)
+            client_queue_map, dma_buffer_queue_region.capacity, ch.id_for_pd(client)
         )
 
     def generate_config_structs(self) -> list[ConfigStruct]:

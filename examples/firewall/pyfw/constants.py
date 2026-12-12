@@ -109,3 +109,21 @@ ETH_TYPE_ARP = 0x0806
 # Ethernet ARP opcodes
 ARP_ETH_OPCODE_REQ = 1
 ARP_ETH_OPCODE_RES = 2
+
+### ----------------------------------------------------------------------- ###
+### Data structure capacities ###
+### ----------------------------------------------------------------------- ###
+
+# Number of Rx DMA buffers per network interface
+NUM_RX_DMA_BUFFERS = 512
+
+# Capacity of the ARP request and response queues
+ARP_QUEUE_CAPACITY = 512
+ARP_CACHE_CAPACITY = 512
+
+ICMP_REQ_QUEUE_CAPACITY = 128
+
+ROUTING_TABLE_CAPACITY = 256
+
+FILTER_RULES_CAPACITY = 256
+FILTER_INSTANCES_CAPACITY = 256

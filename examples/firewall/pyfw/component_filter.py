@@ -16,14 +16,10 @@ from pyfw.constants import supported_filter_actions, supported_protocols
 
 from pyfw.interface_config import NetworkInterface
 
-from pyfw.memory_layout import (
-    dma_buffer_queue,
+from pyfw.data_structures import (
     dma_buffer_queue_region,
-    filter_instances_buffer,
     filter_instances_region,
-    filter_rules_buffer,
     filter_rules_region,
-    filter_rule_bitmap_region,
 )
 
 from pyfw.util import (
@@ -41,7 +37,7 @@ def WebserverFilterConfigFactory(
         "protocol": protocol,
         "ch": update_ch.id_for_pd(pd),
         "rules": RegionResourceFactory(rules_map),
-        "rules_capacity": filter_rules_buffer.capacity,
+        "rules_capacity": filter_rules_region.capacity,
         "actions": supported_filter_actions[protocol],
     }
     return ConfigStruct(fields, type_name="fw_webserver_filter_config_t")
@@ -97,7 +93,7 @@ class Filter:
         local_instance_mr = MemoryRegion(
             sdf,
             "instances_" + self.name,
-            filter_instances_region.region_size,
+            filter_instances_region.size,
         )
         Filter.instance_regions[self._protocol][
             self.iface.iface_idx
@@ -111,7 +107,7 @@ class Filter:
         self._filter_rules_mr = MemoryRegion(
             sdf,
             "filter_rules_" + self.name,
-            filter_rules_region.region_size + filter_rule_bitmap_region.region_size,
+            filter_rules_region.size + (filter_rules_region.capacity + 63) // 64,
         )
 
         self._filter_rules_map = self.filter.create_automap(
@@ -151,15 +147,17 @@ class Filter:
             self.filter,
             router,
             "fw_queue_",
-            dma_buffer_queue_region.region_size,
+            dma_buffer_queue_region.size,
         )
 
         self._router_config = FwConnectionResourceFactory(
-            filter_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(self.filter)
+            filter_queue_map,
+            dma_buffer_queue_region.capacity,
+            ch.id_for_pd(self.filter),
         )
 
         return FwConnectionResourceFactory(
-            router_queue_map, dma_buffer_queue.capacity, ch.id_for_pd(router)
+            router_queue_map, dma_buffer_queue_region.capacity, ch.id_for_pd(router)
         )
 
     def set_icmp_module_conn(self, conn: ConfigStruct):
@@ -185,7 +183,7 @@ class Filter:
             "internal_instances": RegionResourceFactory(self._local_instance_map),
             "external_instances": self._external_instances,
             "num_external_instances": len(self._external_instances),
-            "instances_capacity": filter_instances_buffer.capacity,
+            "instances_capacity": filter_instances_region.capacity,
             "webserver": self._webserver_config,
             "icmp_module": self._icmp_config,
             "initial_rules": self._initial_rules,

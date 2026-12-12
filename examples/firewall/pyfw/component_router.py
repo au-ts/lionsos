@@ -16,13 +16,10 @@ from dep.sddf import RegionResourceFactory
 
 from pyfw.constants import initial_routes
 
-from pyfw.memory_layout import (
-    arp_packet_queue_buffer,
+from pyfw.data_structures import (
+    arp_cache_region,
     arp_packet_queue_region,
-    arp_cache_buffer,
-    routing_table_buffer,
     routing_table_region,
-    dma_buffer_queue,
     dma_buffer_queue_region,
 )
 
@@ -41,7 +38,7 @@ def WebserverRouterConfigFactory(
     fields = {
         "routing_ch": ch.id_for_pd(pd),
         "routing_table": RegionResourceFactory(routing_table),
-        "routing_table_capacity": routing_table_buffer.capacity,
+        "routing_table_capacity": routing_table_region.capacity,
         "rx_active": conn,
     }
     return ConfigStruct(fields, type_name="fw_webserver_router_config_t")
@@ -89,7 +86,7 @@ class Router:
         self._routing_table_mr = MemoryRegion(
             self.sdf,
             "routing_table_" + self.router.name,
-            routing_table_region.region_size,
+            routing_table_region.size,
         )
 
         self._routing_table_map = self.router.create_automap(
@@ -108,7 +105,7 @@ class Router:
             packet_waiting_mr = MemoryRegion(
                 self.sdf,
                 f"arp_packet_queue_{self.router.name}{idx}",
-                arp_packet_queue_region.region_size,
+                arp_packet_queue_region.size,
             )
 
             self._iface_pkt_waiting.append(
@@ -138,7 +135,7 @@ class Router:
             self.router,
             webserver,
             "fw_queue_",
-            dma_buffer_queue_region.region_size,
+            dma_buffer_queue_region.size,
         )
 
         # Router needs channel to webserver for routing table updates
@@ -154,7 +151,7 @@ class Router:
             self._routing_table_map,
             FwConnectionResourceFactory(
                 router_queue_map,
-                dma_buffer_queue.capacity,
+                dma_buffer_queue_region.capacity,
                 rx_ch.id_for_pd(self.router),
             ),
         )
@@ -165,7 +162,7 @@ class Router:
             web_routing_table_map,
             FwConnectionResourceFactory(
                 web_queue_map,
-                dma_buffer_queue.capacity,
+                dma_buffer_queue_region.capacity,
                 rx_ch.id_for_pd(webserver),
             ),
         )
@@ -219,11 +216,11 @@ class Router:
                     "data": self._iface_data[idx],
                     "arp_queue": self._iface_arp_conn[idx],
                     "arp_cache": self._iface_arp_cache[idx],
-                    "arp_cache_capacity": arp_cache_buffer.capacity,
+                    "arp_cache_capacity": arp_cache_region.capacity,
                     "filters": self._iface_filters[idx],
                     "num_filters": len(self._iface_filters[idx]),
                     "packet_queue": self._iface_pkt_waiting[idx],
-                    "packet_queue_capacity": arp_packet_queue_buffer.capacity,
+                    "packet_queue_capacity": dma_buffer_queue_region.capacity,
                 },
                 "fw_router_interface_t",
             )

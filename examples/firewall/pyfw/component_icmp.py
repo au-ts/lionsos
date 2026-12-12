@@ -9,8 +9,7 @@ from acacia import (
 
 from pyfw.interface_config import FwInterfaceConfig
 
-from pyfw.memory_layout import (
-    icmp_queue_buffer,
+from pyfw.data_structures import (
     icmp_queue_region,
 )
 
@@ -44,6 +43,7 @@ class IcmpModule:
             scheduling=SchedulingProperties(priority, budget),
         )
 
+    # TODO: Why are these two different methods?
     def connect_router(self, router: ProtectionDomain) -> ConfigStruct:
         """
         Create an ICMP request queue between the router and the ICMP module.
@@ -56,15 +56,15 @@ class IcmpModule:
             self.icmp_module,
             router,
             "fw_queue_",
-            icmp_queue_region.region_size,
+            icmp_queue_region.size,
         )
 
         self._router_config = FwConnectionResourceFactory(
-            icmp_queue_map, icmp_queue_buffer.capacity, ch.id_for_pd(self.icmp_module)
+            icmp_queue_map, icmp_queue_region.capacity, ch.id_for_pd(self.icmp_module)
         )
 
         return FwConnectionResourceFactory(
-            router_queue_map, icmp_queue_buffer.capacity, ch.id_for_pd(router)
+            router_queue_map, icmp_queue_region.capacity, ch.id_for_pd(router)
         )
 
     def connect_filter(self, filter: ProtectionDomain, iface_idx: int) -> ConfigStruct:
@@ -78,19 +78,19 @@ class IcmpModule:
             self.icmp_module,
             filter,
             "fw_queue_",
-            icmp_queue_region.region_size,
+            icmp_queue_region.size,
         )
 
         self._filter_configs[iface_idx].append(
             FwConnectionResourceFactory(
                 icmp_queue_map,
-                icmp_queue_buffer.capacity,
+                icmp_queue_region.capacity,
                 ch.id_for_pd(self.icmp_module),
             )
         )
 
         return FwConnectionResourceFactory(
-            filter_queue_map, icmp_queue_buffer.capacity, ch.id_for_pd(filter)
+            filter_queue_map, icmp_queue_region.capacity, ch.id_for_pd(filter)
         )
 
     def generate_config_structs(self) -> list[ConfigStruct]:

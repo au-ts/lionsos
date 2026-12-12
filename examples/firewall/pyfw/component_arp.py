@@ -16,10 +16,8 @@ from pyfw.util import (
     firewall_queue,
 )
 
-from pyfw.memory_layout import (
-    arp_cache_buffer,
+from examples.firewall.pyfw.data_structures import (
     arp_cache_region,
-    arp_queue_buffer,
     arp_queue_region,
 )
 
@@ -33,7 +31,7 @@ def ArpConnectionFactory(
         {
             "request": RegionResourceFactory(req_map),
             "response": RegionResourceFactory(res_map),
-            "capacity": arp_queue_buffer.capacity,
+            "capacity": arp_queue_region.capacity,
             "ch": arp_ch.id_for_pd(pd),
         },
     )
@@ -68,7 +66,7 @@ class ArpRequester:
         self._arp_cache_mr = MemoryRegion(
             sdf,
             "arp_cache_" + self.arp_requester.name,
-            arp_cache_region.region_size,
+            arp_cache_region.size,
         )
 
         self._arp_cache_map = self.arp_requester.create_automap(
@@ -86,7 +84,7 @@ class ArpRequester:
         """
         # Create ARP request queue
         cli_req_map, arp_req_map, arp_ch = firewall_queue(
-            client, self.arp_requester, "fw_req_queue_", arp_queue_region.region_size
+            client, self.arp_requester, "fw_req_queue_", arp_queue_region.size
         )
 
         # Create ARP response queue (channel shared with request queue)
@@ -94,7 +92,7 @@ class ArpRequester:
             client,
             self.arp_requester,
             "fw_res_queue_",
-            arp_queue_region.region_size,
+            arp_queue_region.size,
             create_channel=False,
         )
 
@@ -124,7 +122,7 @@ class ArpRequester:
                 "arp_clients": self._client_configs,
                 "num_arp_clients": len(self._client_configs),
                 "arp_cache": RegionResourceFactory(self._arp_cache_map),
-                "arp_cache_capacity": arp_cache_buffer.capacity,
+                "arp_cache_capacity": arp_cache_region.capacity,
             },
             "fw_arp_requester_config_t",
             target_file=self.arp_requester.prog_image,
