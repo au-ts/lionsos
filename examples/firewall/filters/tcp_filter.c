@@ -36,24 +36,41 @@ fw_filter_state_t filter_state;
 /* Interval between ticks, upon which timed out instances are removed */
 #define TCP_TICK_NS (10 * NS_IN_S)
 
-/* Time without traffic before an instance is removed, for each connection state */
-#define TCP_FIRST_TIMEOUT_NS (120 * NS_IN_S)            /* syn sent, no reply yet */
-#define TCP_OPENING_TIMEOUT_NS (30 * NS_IN_S)           /* syn-ack sent */
+/* Time without traffic before an instance is removed, for each connection
+state. Handshakes time out much sooner than established connections, so failed
+or spoofed connections don't fill the table. */
+/* Syn sent, no reply yet. Long enough for a client to retry its syn several times */
+#define TCP_SYN_TIMEOUT_NS (120 * NS_IN_S)
+/* Syn-ack sent, waiting for the final ack of the handshake */
+#define TCP_SYNACK_TIMEOUT_NS (30 * NS_IN_S)
+/* Handshake complete, idle connections are kept for a day */
 #define TCP_ESTABLISHED_TIMEOUT_NS (24 * 60 * 60 * NS_IN_S)
-#define TCP_CLOSING_TIMEOUT_NS (15 * 60 * NS_IN_S)      /* one side has sent a fin */
-#define TCP_FIN_WAIT_TIMEOUT_NS (45 * NS_IN_S)          /* both sides have sent a fin */
-#define TCP_CLOSED_TIMEOUT_NS (90 * NS_IN_S)            /* closed or reset */
+/* One side has closed, the other may keep sending for a while */
+#define TCP_CLOSING_TIMEOUT_NS (15 * 60 * NS_IN_S)
+/* Both sides have sent a fin, waiting for the last acks */
+#define TCP_FIN_WAIT_TIMEOUT_NS (45 * NS_IN_S)
+/* Closed or reset, kept for a while to let late retransmissions through */
+#define TCP_CLOSED_TIMEOUT_NS (90 * NS_IN_S)
 
-/* Timeouts are reduced once the instance table is 60% full, down to a third of
-normal when full */
-#define TCP_ADAPTIVE_START_PERCENT 60
-#define TCP_ADAPTIVE_END_PERCENT 120
+/* Once the instance table is more than this full, timeouts shrink linearly so
+that idle connections make room for new ones */
+#define TCP_SHRINK_START_PERCENT 60
+/* Timeouts are divided by this when the table is full */
+#define TCP_FULL_TABLE_DIVISOR 3
 
-/* Shortest timeout, longer than the neighbour filter's time can lag behind */
+/* Shortest timeout. A neighbour filter's clock may be up to one tick behind, so
+this must be more than one tick for fw_tcp_filter_expire_instance to tell a new
+timestamp from the one it checked. Three ticks leaves a margin. */
 #define TCP_MIN_TIMEOUT_NS (3 * TCP_TICK_NS)
 
+/* Multiplier used to mix the hash seed, 2^64 divided by the golden ratio. Every
+input bit then affects the top 32 bits, which become the seed. */
+#define TCP_SEED_MULTIPLIER 0x9E3779B97F4A7C15ull
+/* Shift placing the interface in the top byte of the seed input */
+#define TCP_SEED_IFACE_SHIFT 56
+
 /* Current time in ns, updated each tick */
-uint64_t now_ns = 0;
+static uint64_t now_ns = 0;
 
 static uint64_t state_timeout(fw_tcp_conn_state_t conn_state)
 {
@@ -61,10 +78,10 @@ static uint64_t state_timeout(fw_tcp_conn_state_t conn_state)
     case TCP_SYN_SENT:
     case TCP_SYN_SEEN:
     case TCP_SYN_BOTH:
-        return TCP_FIRST_TIMEOUT_NS;
+        return TCP_SYN_TIMEOUT_NS;
     case TCP_SYNACK_SENT:
     case TCP_SYNACK_SEEN:
-        return TCP_OPENING_TIMEOUT_NS;
+        return TCP_SYNACK_TIMEOUT_NS;
     case TCP_ESTABLISHED:
         return TCP_ESTABLISHED_TIMEOUT_NS;
     case TCP_FIN_SENT:
@@ -86,43 +103,64 @@ static void log_instance(const char *msg, fw_tcp_instance_t *instance)
                  htons(instance->dst_port));
 }
 
-/* Scale a timeout down as the instance table fills */
+/**
+ * Shorten a timeout as the instance table fills. Below
+ * TCP_SHRINK_START_PERCENT full the timeout is unchanged. Above it the timeout
+ * shrinks linearly, reaching 1/TCP_FULL_TABLE_DIVISOR of its length when the
+ * table is full.
+ *
+ * @param timeout_ns normal timeout for the connection's state.
+ * @param num_instances number of instances in the table.
+ *
+ * @return timeout to use.
+ */
 static uint64_t adaptive_timeout(uint64_t timeout_ns, uint16_t num_instances)
 {
-    uint32_t start = (uint32_t)filter_state.instances_capacity * TCP_ADAPTIVE_START_PERCENT / 100;
-    uint32_t end = (uint32_t)filter_state.instances_capacity * TCP_ADAPTIVE_END_PERCENT / 100;
+    uint32_t capacity = filter_state.instances_capacity;
+    uint32_t start = capacity * TCP_SHRINK_START_PERCENT / 100;
     if (num_instances <= start) {
         return timeout_ns;
     }
 
-    return timeout_ns / (end - start) * (end - num_instances);
+    uint64_t max_reduction = timeout_ns - timeout_ns / TCP_FULL_TABLE_DIVISOR;
+    return timeout_ns - max_reduction * (num_instances - start) / (capacity - start);
+}
+
+/* Timeout of an instance, from its connection state and how full the table is */
+static uint64_t instance_timeout(fw_tcp_instance_t *instance, uint16_t num_instances)
+{
+    fw_tcp_packet_data_t own;
+    fw_tcp_packet_data_t peer;
+    fw_tcp_read_side(&instance->internal, &own);
+    fw_tcp_read_side(&instance->external, &peer);
+
+    fw_tcp_conn_state_t conn_state = TCP_NONE;
+    if (fw_tcp_conn_state(&own, &peer, &conn_state) != FILTER_ERR_OKAY) {
+        /* Instances in an invalid state are removed as if closed */
+        conn_state = TCP_CLOSED;
+    }
+
+    uint64_t timeout_ns = adaptive_timeout(state_timeout(conn_state), num_instances);
+    return MAX(timeout_ns, TCP_MIN_TIMEOUT_NS);
 }
 
 /* Remove instances created by this filter which have not seen traffic within
-the timeout of their connection state */
+their timeout. The whole table is scanned, stopping once every valid instance
+has been checked. */
 static void remove_timed_out_instances(void)
 {
-    uint16_t num_instances = filter_state.internal_instances_table->size;
-    fw_tcp_instance_t *slots = fw_tcp_slots(filter_state.internal_instances_table);
-    for (uint16_t i = 0; i < filter_state.instances_capacity; i++) {
-        fw_tcp_instance_t *instance = slots + i;
+    fw_tcp_table_t *table = fw_tcp_table(filter_state.internal_instances_table);
+    uint16_t num_instances = table->size;
+    uint16_t unchecked = num_instances;
+    for (uint16_t i = 0; i < filter_state.instances_capacity && unchecked > 0; i++) {
+        fw_tcp_instance_t *instance = table->slots + i;
         if (instance->slot_state != FW_TCP_SLOT_VALID) {
             continue;
         }
-
-        fw_tcp_packet_data_t *internal_tracking = NULL;
-        fw_tcp_packet_data_t *external_tracking = NULL;
-        fw_tcp_conn_state_t conn_state = TCP_NONE;
-        fw_filter_err_t fw_err = fw_tcp_extract_state(instance, true, &internal_tracking, &external_tracking,
-                                                      &conn_state);
-        uint64_t timeout_ns = (fw_err == FILTER_ERR_OKAY) ? state_timeout(conn_state) : TCP_CLOSED_TIMEOUT_NS;
-        timeout_ns = adaptive_timeout(timeout_ns, num_instances);
-        if (timeout_ns < TCP_MIN_TIMEOUT_NS) {
-            timeout_ns = TCP_MIN_TIMEOUT_NS;
-        }
+        unchecked--;
 
         uint64_t timestamp = __atomic_load_n(&instance->timestamp, __ATOMIC_RELAXED);
-        if (fw_tcp_elapsed(now_ns, timestamp) < timeout_ns) {
+        if (fw_tcp_elapsed(now_ns, timestamp) < instance_timeout(instance, num_instances)) {
             continue;
         }
 
@@ -134,22 +172,51 @@ static void remove_timed_out_instances(void)
     fw_tcp_filter_clear_deleted(&filter_state, now_ns);
 }
 
-/* Remove instances created by a connect rule which has been removed */
-static fw_filter_err_t remove_rule_instances(fw_filter_state_t *state, uint16_t rule_id)
+/* Remove instances created by a rule. The table has no index by rule, so it is
+scanned, which is acceptable as rules are rarely removed. */
+static void remove_rule_instances(uint16_t rule_id)
 {
-    fw_tcp_instance_t *slots = fw_tcp_slots(state->internal_instances_table);
-    for (uint16_t i = 0; i < state->instances_capacity; i++) {
-        if (slots[i].slot_state == FW_TCP_SLOT_VALID && slots[i].rule_id == rule_id) {
-            fw_tcp_filter_remove_instance(state, slots + i, now_ns);
+    fw_tcp_table_t *table = fw_tcp_table(filter_state.internal_instances_table);
+    uint16_t unchecked = table->size;
+    for (uint16_t i = 0; i < filter_state.instances_capacity && unchecked > 0; i++) {
+        fw_tcp_instance_t *instance = table->slots + i;
+        if (instance->slot_state != FW_TCP_SLOT_VALID) {
+            continue;
+        }
+        unchecked--;
+
+        if (instance->rule_id == rule_id) {
+            fw_tcp_filter_remove_instance(&filter_state, instance, now_ns);
         }
     }
+}
 
-    return FILTER_ERR_OKAY;
+/* Remove a rule and the connections it created. The generic
+fw_filter_remove_rule can't be used, as it expects the generic instance table. */
+static fw_filter_err_t remove_rule(uint16_t rule_id)
+{
+    fw_action_t action;
+    fw_filter_err_t err = fw_filter_remove_rule_entry(&filter_state, rule_id, &action);
+    if (err == FILTER_ERR_OKAY && action == FILTER_ACT_CONNECT) {
+        remove_rule_instances(rule_id);
+    }
+
+    return err;
+}
+
+/* Change the default action, removing the connections it created if it was
+connect */
+static void update_default_action(fw_action_t action)
+{
+    fw_action_t old_action = fw_filter_set_default_action(&filter_state, action);
+    if (old_action == FILTER_ACT_CONNECT && action != FILTER_ACT_CONNECT) {
+        remove_rule_instances(DEFAULT_ACTION_RULE_ID);
+    }
 }
 
 /* Check a received packet isn't a fragment, as fragments are not reassembled, and
 is long enough for its IP and TCP headers */
-static bool packet_valid(net_buff_desc_t *buffer, ipv4_hdr_t *ip_hdr)
+static bool packet_well_formed(net_buff_desc_t *buffer, ipv4_hdr_t *ip_hdr)
 {
     if (buffer->len < IPV4_HDR_OFFSET + IPV4_HDR_LEN_MIN) {
         return false;
@@ -167,11 +234,56 @@ static bool packet_valid(net_buff_desc_t *buffer, ipv4_hdr_t *ip_hdr)
     return buffer->len >= IPV4_HDR_OFFSET + total_len;
 }
 
+/**
+ * Find the window scale option in a syn's TCP options. Each option starts with
+ * a kind byte. End and no-op are a single byte, every other option is followed
+ * by a length byte covering the whole option.
+ *
+ * @param opt start of the options.
+ * @param opt_end end of the TCP header.
+ *
+ * @return window scale, capped at FW_TCP_MAX_WSCALE, or FW_TCP_NO_WSCALE if the
+ * option is absent or the options are malformed.
+ */
+static uint8_t parse_window_scale(uint8_t *opt, uint8_t *opt_end)
+{
+    while (opt < opt_end) {
+        uint8_t kind = opt[0];
+        if (kind == TCP_OPT_END) {
+            break;
+        }
+
+        if (kind == TCP_OPT_NOP) {
+            opt++;
+            continue;
+        }
+
+        /* Stop if the length byte is missing, too small or runs past the header */
+        if (opt + 1 >= opt_end) {
+            break;
+        }
+        uint8_t len = opt[1];
+        if (len < TCP_OPT_MIN_LEN || len > opt_end - opt) {
+            break;
+        }
+
+        if (kind == TCP_OPT_WSCALE && len == TCP_OPT_WSCALE_LEN) {
+            /* The shift follows the kind and length bytes */
+            uint8_t shift = opt[TCP_OPT_MIN_LEN];
+            return MIN(shift, FW_TCP_MAX_WSCALE);
+        }
+
+        opt += len;
+    }
+
+    return FW_TCP_NO_WSCALE;
+}
+
 /* Extract the details of a TCP packet needed for tracking. Returns false if the
 header lengths are invalid. */
 static bool parse_packet(ipv4_hdr_t *ip_hdr, tcp_hdr_t *tcp_hdr, fw_tcp_packet_t *pkt)
 {
-    uint16_t tcp_hdr_len = 4 * tcp_hdr->doff;
+    uint16_t tcp_hdr_len = TCP_DOFF_UNIT * tcp_hdr->doff;
     uint16_t headers_len = ipv4_header_length(ip_hdr) + tcp_hdr_len;
     uint16_t total_len = htons(ip_hdr->tot_len);
     if (tcp_hdr_len < sizeof(tcp_hdr_t) || headers_len > total_len) {
@@ -190,43 +302,60 @@ static bool parse_packet(ipv4_hdr_t *ip_hdr, tcp_hdr_t *tcp_hdr, fw_tcp_packet_t
     pkt->window = htons(tcp_hdr->window);
     pkt->wscale = FW_TCP_NO_WSCALE;
 
-    if (!pkt->syn) {
-        return true;
-    }
-
-    /* Find the window scale option */
-    uint8_t *opt = (uint8_t *)tcp_hdr + sizeof(tcp_hdr_t);
-    uint8_t *opt_end = (uint8_t *)tcp_hdr + tcp_hdr_len;
-    while (opt < opt_end) {
-        uint8_t kind = opt[0];
-        if (kind == 0) {
-            break;
-        }
-        if (kind == 1) {
-            opt++;
-            continue;
-        }
-        if (opt + 1 >= opt_end || opt[1] < 2 || opt + opt[1] > opt_end) {
-            break;
-        }
-        if (kind == 3 && opt[1] == 3) {
-            pkt->wscale = opt[2] > FW_TCP_MAX_WSCALE ? FW_TCP_MAX_WSCALE : opt[2];
-        }
-        opt += opt[1];
+    /* The window scale option is only valid in syns */
+    if (pkt->syn) {
+        uint8_t *opt = (uint8_t *)tcp_hdr + sizeof(tcp_hdr_t);
+        uint8_t *opt_end = (uint8_t *)tcp_hdr + tcp_hdr_len;
+        pkt->wscale = parse_window_scale(opt, opt_end);
     }
 
     return true;
 }
 
-/* The neighbour filter claims an instance when it first accepts return traffic,
-so return traffic on any other interface is dropped */
-static bool claim_if_neighbour(fw_tcp_instance_t *instance, bool is_internal)
+static void log_invalid_packet(fw_tcp_conn_state_t conn_state, fw_tcp_packet_t *pkt)
 {
-    return is_internal || fw_tcp_filter_claim_instance(instance, filter_config.interface);
+    LOG_FIREWALL("TCP FILTER", "on interface %u packet invalid in state %u: flags %c%c%c%c seq %u ack %u\n",
+                 filter_config.interface, conn_state, pkt->syn ? 'S' : '-', pkt->ack ? 'A' : '-',
+                 pkt->fin ? 'F' : '-', pkt->rst ? 'R' : '-', pkt->seq, pkt->ack_seq);
+}
+
+/* Create an instance for a syn matching a connect rule of this filter */
+static bool start_connection(ipv4_hdr_t *ip_hdr, tcp_hdr_t *tcp_hdr, uint16_t rule_id, fw_tcp_packet_t *pkt)
+{
+    /* Only a syn may start a connection */
+    if (!fw_tcp_new_syn(pkt)) {
+        log_invalid_packet(TCP_NONE, pkt);
+        return false;
+    }
+
+    fw_tcp_instance_t *instance = NULL;
+    fw_filter_err_t err = fw_tcp_filter_add_instance(&filter_state, ip_hdr->src_ip, tcp_hdr->src_port,
+                                                     ip_hdr->dst_ip, tcp_hdr->dst_port, rule_id, now_ns, &instance);
+    if (err != FILTER_ERR_OKAY) {
+        LOG_FIREWALL_ERR("TCP FILTER", "on interface %u could not establish connection for rule %u: (ip %s, "
+                         "port %u) -> (ip %s, port %u): %s\n", filter_config.interface, rule_id,
+                         ipaddr_to_string(ip_hdr->src_ip, ip_addr_buf0), htons(tcp_hdr->src_port),
+                         ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf1), htons(tcp_hdr->dst_port),
+                         fw_filter_err_str[err]);
+        return false;
+    }
+
+    /* Not yet published, so nothing else can be reading it */
+    fw_tcp_record_packet(&instance->internal, &instance->external, pkt);
+    fw_tcp_filter_publish_instance(&filter_state, instance);
+    log_instance("establishing connection", instance);
+    return true;
 }
 
 /**
  * Track a packet matching a connect rule or an existing instance.
+ *
+ * @param ip_hdr IP header of the packet.
+ * @param tcp_hdr TCP header of the packet.
+ * @param rule_id id of the matching rule or instance.
+ * @param instance matching instance, or NULL if the packet matched a connect
+ * rule of this filter.
+ * @param is_internal whether the instance is owned by this filter.
  *
  * @return whether the packet should be forwarded.
  */
@@ -240,123 +369,70 @@ static bool track_packet(ipv4_hdr_t *ip_hdr, tcp_hdr_t *tcp_hdr, uint16_t rule_i
         return false;
     }
 
-    fw_tcp_packet_data_t *internal_tracking = NULL;
-    fw_tcp_packet_data_t *external_tracking = NULL;
+    if (instance == NULL) {
+        return start_connection(ip_hdr, tcp_hdr, rule_id, &pkt);
+    }
+
+    /* The side whose packets this filter receives, and the other side */
+    fw_tcp_packet_data_t *own_side = is_internal ? &instance->internal : &instance->external;
+    fw_tcp_packet_data_t *peer_side = is_internal ? &instance->external : &instance->internal;
+    fw_tcp_packet_data_t own;
+    fw_tcp_packet_data_t peer;
+    fw_tcp_read_side(own_side, &own);
+    fw_tcp_read_side(peer_side, &peer);
+
     fw_tcp_conn_state_t conn_state = TCP_NONE;
-    fw_filter_err_t fw_err = fw_tcp_extract_state(instance, is_internal, &internal_tracking, &external_tracking,
-                                                  &conn_state);
-    if (fw_err != FILTER_ERR_OKAY) {
+    fw_filter_err_t err = fw_tcp_conn_state(&own, &peer, &conn_state);
+    if (err != FILTER_ERR_OKAY) {
         LOG_FIREWALL_ERR("TCP FILTER", "on interface %u could not extract connection state: %s\n",
-                         filter_config.interface, fw_filter_err_str[fw_err]);
+                         filter_config.interface, fw_filter_err_str[err]);
         return false;
-    }
-
-    /* A valid rst ends the connection immediately */
-    if (pkt.rst) {
-        if (!fw_tcp_rst_valid(conn_state, internal_tracking, external_tracking, &pkt)
-            || !claim_if_neighbour(instance, is_internal)) {
-            return false;
-        }
-        __atomic_fetch_or(&internal_tracking->flags, FW_TCP_RST_BIT, __ATOMIC_RELEASE);
-        __atomic_store_n(&instance->timestamp, now_ns, __ATOMIC_RELAXED);
-        return true;
-    }
-
-    /* Retransmitted syns and syn-acks, until this side sends anything else */
-    if (instance != NULL && pkt.syn && !pkt.fin && pkt.end == internal_tracking->end
-        && ((!pkt.ack && internal_tracking->flags == FW_TCP_SYN_BIT)
-            || (pkt.ack && internal_tracking->flags == (FW_TCP_SYN_BIT | FW_TCP_ACK_BIT)
-                && pkt.ack_seq == internal_tracking->ack))) {
-        if (!claim_if_neighbour(instance, is_internal)) {
-            return false;
-        }
-        __atomic_store_n(&instance->timestamp, now_ns, __ATOMIC_RELAXED);
-        return true;
-    }
-
-    /* A new connection from the same side can reuse a finished one's ports */
-    bool new_syn = pkt.syn && !pkt.ack && !pkt.fin;
-    if ((conn_state == TCP_CLOSED || conn_state == TCP_RESET) && new_syn && is_internal) {
-        log_instance("replacing finished connection", instance);
-        fw_tcp_filter_remove_instance(&filter_state, instance, now_ns);
-        instance = NULL;
-        conn_state = TCP_NONE;
     }
 
     bool permitted = false;
-    switch (conn_state) {
-    case TCP_NONE:
-        /* Only a syn may start a connection */
-        if (!new_syn) {
-            return false;
-        }
-
-        fw_err = fw_tcp_filter_add_instance(&filter_state, ip_hdr->src_ip, tcp_hdr->src_port, ip_hdr->dst_ip,
-                                            tcp_hdr->dst_port, rule_id, now_ns, &instance);
-        if (fw_err != FILTER_ERR_OKAY) {
-            LOG_FIREWALL_ERR("TCP FILTER", "on interface %u could not establish connection for rule %u: (ip %s, "
-                             "port %u) -> (ip %s, port %u): %s\n", filter_config.interface, rule_id,
-                             ipaddr_to_string(ip_hdr->src_ip, ip_addr_buf0), htons(tcp_hdr->src_port),
-                             ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf1), htons(tcp_hdr->dst_port),
-                             fw_filter_err_str[fw_err]);
-            return false;
-        }
-
-        fw_tcp_record_packet(&instance->internal, &instance->external, &pkt);
-        fw_tcp_filter_publish_instance(&filter_state, instance);
-        log_instance("establishing connection", instance);
-        return true;
-    case TCP_SYN_SEEN:
-        /* A syn-ack, or a syn crossing it (simultaneous open) */
-        permitted = (pkt.syn && pkt.ack && !pkt.fin && pkt.ack_seq == external_tracking->end) || new_syn;
-        break;
-    case TCP_SYN_BOTH:
-        /* Simultaneous open, only a syn-ack */
-        permitted = pkt.syn && pkt.ack && !pkt.fin && pkt.end == internal_tracking->end
-                 && pkt.ack_seq == external_tracking->end;
-        break;
-    case TCP_SYNACK_SEEN:
-        /* The final handshake ack, or a syn-ack in a simultaneous open */
-        permitted = pkt.ack && pkt.ack_seq == external_tracking->end
-                 && ((!pkt.syn && pkt.seq == internal_tracking->end)
-                     || (pkt.syn && !pkt.fin && pkt.end == internal_tracking->end));
-        break;
-    case TCP_ESTABLISHED:
-        /* No syns, and data must lie within the windows */
-        permitted = !pkt.syn && pkt.ack && fw_tcp_in_window(internal_tracking, external_tracking, &pkt);
-        break;
-    case TCP_FIN_SENT:
-        /* This side has closed: retransmissions and acks, but no new data */
-        permitted = fw_tcp_after_fin_valid(internal_tracking, external_tracking, &pkt);
-        break;
-    case TCP_FIN_SEEN:
-        /* Other side has closed: this side may still send data and its own fin */
-        permitted = !pkt.syn && pkt.ack && fw_tcp_in_window(internal_tracking, external_tracking, &pkt);
-        break;
-    case TCP_FINACK_SENT:
-    case TCP_FINACK_SEEN:
-    case TCP_CLOSED:
-        /* Both sides have sent a fin, only retransmissions and acks */
-        permitted = fw_tcp_after_fin_valid(internal_tracking, external_tracking, &pkt);
-        break;
-    default:
-        /* Syn and syn-ack retransmissions are permitted above */
-        break;
+    bool retransmission = false;
+    if (pkt.rst) {
+        permitted = fw_tcp_rst_valid(conn_state, &own, &peer, &pkt);
+    } else if (fw_tcp_handshake_retransmission(&own, &pkt)) {
+        permitted = true;
+        retransmission = true;
+    } else if (is_internal && (conn_state == TCP_CLOSED || conn_state == TCP_RESET) && fw_tcp_new_syn(&pkt)) {
+        /* A new connection from the same side can reuse a finished one's ports */
+        log_instance("replacing finished connection", instance);
+        fw_tcp_filter_remove_instance(&filter_state, instance, now_ns);
+        return start_connection(ip_hdr, tcp_hdr, rule_id, &pkt);
+    } else {
+        permitted = fw_tcp_packet_valid(conn_state, &own, &peer, &pkt);
     }
 
     if (!permitted) {
-        LOG_FIREWALL("TCP FILTER", "on interface %u packet invalid in state %u: flags %c%c%c seq %u ack %u\n",
-                     filter_config.interface, conn_state, pkt.syn ? 'S' : '-', pkt.ack ? 'A' : '-',
-                     pkt.fin ? 'F' : '-', pkt.seq, pkt.ack_seq);
+        log_invalid_packet(conn_state, &pkt);
         return false;
     }
 
-    if (!claim_if_neighbour(instance, is_internal)) {
+    /* The neighbour filter which first accepts return traffic claims the
+    instance, so return traffic on any other interface is dropped */
+    if (!is_internal && !fw_tcp_filter_claim_instance(instance, filter_config.interface)) {
         return false;
     }
 
-    fw_tcp_record_packet(internal_tracking, external_tracking, &pkt);
-    __atomic_store_n(&instance->timestamp, now_ns, __ATOMIC_RELAXED);
+    if (!fw_tcp_filter_touch_instance(instance, is_internal, now_ns)) {
+        LOG_FIREWALL("TCP FILTER", "on interface %u connection was removed by its owner during the packet\n",
+                     filter_config.interface);
+        return false;
+    }
+
+    /* Retransmitted syns and syn-acks don't change the tracking state */
+    if (retransmission) {
+        return true;
+    }
+
+    if (pkt.rst) {
+        own.flags |= FW_TCP_RST_BIT;
+    } else {
+        fw_tcp_record_packet(&own, &peer, &pkt);
+    }
+    fw_tcp_write_side(own_side, &own);
     return true;
 }
 
@@ -374,7 +450,7 @@ static void filter(void)
             uintptr_t pkt_vaddr = (uintptr_t)(net_config.rx_data.vaddr + buffer.io_or_offset);
             ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(pkt_vaddr + IPV4_HDR_OFFSET);
 
-            if (!packet_valid(&buffer, ip_hdr)) {
+            if (!packet_well_formed(&buffer, ip_hdr)) {
                 err = net_enqueue_free(&rx_queue, buffer);
                 assert(!err);
                 returned = true;
@@ -462,10 +538,9 @@ microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
         LOG_FIREWALL("TCP FILTER", "on interface %u changing default action from %u to %u\n",
                      filter_config.interface, filter_state.rule_table->rules[DEFAULT_ACTION_IDX].action, action);
 
-        fw_filter_err_t err = fw_filter_update_default_action(&filter_state, action);
-        assert(err == FILTER_ERR_OKAY);
+        update_default_action(action);
 
-        microkit_mr_set(FILTER_RET_ERR, err);
+        microkit_mr_set(FILTER_RET_ERR, FILTER_ERR_OKAY);
         return microkit_msginfo_new(0, 1);
     }
     case FILTER_ADD_RULE: {
@@ -500,7 +575,7 @@ microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
     }
     case FILTER_DEL_RULE: {
         uint16_t rule_id = microkit_mr_get(FILTER_DELETE_ARG_RULE_ID);
-        fw_filter_err_t err = fw_filter_remove_rule(&filter_state, rule_id);
+        fw_filter_err_t err = remove_rule(rule_id);
 
         LOG_FIREWALL("TCP FILTER", "on interface %u remove rule id %u: %s\n", filter_config.interface, rule_id,
                      fw_filter_err_str[err]);
@@ -546,12 +621,14 @@ void init(void)
                          filter_config.external_instances, filter_config.instances_capacity,
                          filter_config.initial_rules, filter_config.num_initial_rules,
                          filter_config.num_external_instances);
-    filter_state.remove_instances = remove_rule_instances;
     now_ns = sddf_timer_time_now(timer_config.driver_id);
 
-    /* Seed the hash from the start up time and interface */
-    uint64_t seed = (now_ns ^ ((uint64_t)filter_config.interface << 56)) * 0x9E3779B97F4A7C15ull;
-    fw_tcp_table(filter_state.internal_instances_table)->hash_seed = (uint32_t)(seed >> 32);
+    /* Seed the hash from the start up time and interface, so each filter and
+    each boot place connections differently. This isn't secret, it only stops
+    every table using the same hash. Neighbour filters read the seed. */
+    uint64_t seed_input = now_ns ^ ((uint64_t)filter_config.interface << TCP_SEED_IFACE_SHIFT);
+    uint32_t seed = (seed_input * TCP_SEED_MULTIPLIER) >> 32;
+    __atomic_store_n(&fw_tcp_table(filter_state.internal_instances_table)->hash_seed, seed, __ATOMIC_RELAXED);
 
     sddf_timer_set_timeout(timer_config.driver_id, TCP_TICK_NS);
 }

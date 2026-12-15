@@ -13,29 +13,51 @@
 #include <lions/firewall/common.h>
 #include <lions/firewall/filter.h>
 
-/* Each TCP filter owns an instance table of the connections it created. Each
-instance tracks both sides of a connection, and a filter only writes the side
-whose packets it receives. Only the owning filter adds and removes instances. */
+/*
+ * TCP connection tracking, see examples/firewall/docs/tcp_tracking.md.
+ *
+ * Each TCP filter owns an instance table holding the connections created by its
+ * connect rules. An instance tracks both sides of a connection. The owning
+ * filter records the packets it receives in the internal side, and the
+ * neighbour filter which receives the return traffic records them in the
+ * external side.
+ *
+ * Neighbour filters map the table read-write and may run at the same time as
+ * the owner. Every field except timestamp has one writer:
+ * - the owner writes the connection details, rule_id, slot_state and the
+ *   internal side.
+ * - the neighbour writes the external side, once it has claimed the instance
+ *   through external_iface.
+ * Both write timestamp, see fw_tcp_filter_expire_instance.
+ * Tracking state is only read with fw_tcp_read_side and written with
+ * fw_tcp_write_side, so neither filter reads a field while it is being written.
+ */
 
-/* TCP flag bits */
-#define FW_TCP_FIN_BIT (1 << 7)
-#define FW_TCP_SYN_BIT (1 << 6)
-#define FW_TCP_RST_BIT (1 << 5)
-#define FW_TCP_ACK_BIT (1 << 3)
+/* TCP flags recorded for each side, at the same bit positions as in the TCP
+header */
+#define FW_TCP_FIN_BIT BIT(0)
+#define FW_TCP_SYN_BIT BIT(1)
+#define FW_TCP_RST_BIT BIT(2)
+#define FW_TCP_ACK_BIT BIT(4)
 
 /* Window scale recorded when a side did not send the window scale option */
 #define FW_TCP_NO_WSCALE 0xFF
-/* Largest window scale allowed */
+/* Largest shift the window scale option allows */
 #define FW_TCP_MAX_WSCALE 14
-/* Minimum window used when checking acknowledgements */
+/* Acks may lag this far behind the data sent, even if the windows seen so far
+are smaller. A little more than the largest unscaled window of 65535. */
 #define FW_TCP_MIN_ACK_WINDOW 66000
 
 /* Interface recorded when no neighbour filter has claimed an instance */
 #define FW_TCP_NO_IFACE 0xFF
 
-/* Time before a deleted instance can be reused, so the neighbour filter is never
-still updating it */
+/* Time before a deleted instance can be reused. A neighbour filter only holds a
+pointer to an instance while handling one packet, so this is far longer than it
+needs, as long as no filter stalls for this long. */
 #define FW_TCP_REUSE_GRACE_NS (20 * NS_IN_S)
+
+/* Prime of the 32 bit FNV hash */
+#define FW_TCP_HASH_PRIME 16777619
 
 typedef enum {
     /* never used, ends a lookup */
@@ -46,9 +68,7 @@ typedef enum {
     FW_TCP_SLOT_DELETED
 } fw_tcp_slot_state_t;
 
-/* Tracking state for one side of a connection. Flags are written last and read
-first, so the other filter always sees new flags with the fields written before
-them. */
+/* Tracking state for one side of a connection */
 typedef struct fw_tcp_packet_data {
     /* flags of the last packet. Fin and rst remain set once sent */
     uint8_t flags;
@@ -79,10 +99,11 @@ typedef struct fw_tcp_instance {
     /* ID of the rule this instance was created from. Allows instances
     to be removed upon rule removal */
     uint16_t rule_id;
-    /* fw_tcp_slot_state_t, accessed atomically */
+    /* fw_tcp_slot_state_t. Only the owner writes it, neighbours load it with
+    acquire before reading the fields above */
     uint8_t slot_state;
-    /* interface of the neighbour filter that writes the external tracking
-    state, FW_TCP_NO_IFACE until claimed */
+    /* interface of the neighbour filter that writes the external side,
+    FW_TCP_NO_IFACE until claimed */
     uint8_t external_iface;
     /* tracking state of the owning filter's side */
     fw_tcp_packet_data_t internal;
@@ -92,11 +113,11 @@ typedef struct fw_tcp_instance {
     uint64_t timestamp;
 } fw_tcp_instance_t;
 
-/* TCP instance table */
+/* TCP instance table, an open addressing hash table with linear probing */
 typedef struct fw_tcp_table {
-    /* number of valid instances */
+    /* number of valid instances, only used by the owner */
     uint16_t size;
-    /* seed for hashing connections, set by the owning filter on start up */
+    /* seed for hashing connections, set by the owner on start up */
     uint32_t hash_seed;
     fw_tcp_instance_t slots[];
 } fw_tcp_table_t;
@@ -150,7 +171,12 @@ typedef struct fw_tcp_packet {
     uint8_t wscale;
 } fw_tcp_packet_t;
 
-/* Compare sequence numbers, which wrap around */
+/*
+ * Compare sequence numbers, which wrap around at 2^32. a is before b if b is
+ * less than 2^31 ahead of a, so the comparison stays correct across the wrap
+ * as long as the two are within 2^31 of each other. This is serial number
+ * arithmetic, see https://en.wikipedia.org/wiki/Serial_number_arithmetic
+ */
 static inline bool fw_tcp_seq_before(uint32_t a, uint32_t b)
 {
     return (int32_t)(a - b) < 0;
@@ -161,7 +187,7 @@ static inline bool fw_tcp_seq_after(uint32_t a, uint32_t b)
     return (int32_t)(b - a) < 0;
 }
 
-/* Create a TCP flag from a set of booleans */
+/* Create TCP flags from a set of booleans */
 static inline uint8_t fw_tcp_flags_to_bits(bool syn, bool ack, bool fin)
 {
     uint8_t result = 0;
@@ -180,14 +206,22 @@ static inline uint8_t fw_tcp_flags_to_bits(bool syn, bool ack, bool fin)
     return result;
 }
 
-/* Hash a connection, given from the owning filter's perspective */
+/* Only a syn, which may start a connection */
+static inline bool fw_tcp_new_syn(fw_tcp_packet_t *pkt)
+{
+    return pkt->syn && !pkt->ack && !pkt->fin && !pkt->rst;
+}
+
+/* Hash a connection, given from the owning filter's perspective. This is FNV-1a
+applied to 32 bit words rather than bytes, starting from the table's seed. */
 static inline uint16_t fw_tcp_hash(uint32_t seed, uint32_t src_ip, uint16_t src_port, uint32_t dst_ip,
                                    uint16_t dst_port, uint16_t capacity)
 {
     uint32_t h = seed;
-    h = (h ^ src_ip) * 16777619;
-    h = (h ^ dst_ip) * 16777619;
-    h = (h ^ (((uint32_t)src_port << 16) | dst_port)) * 16777619;
+    h = (h ^ src_ip) * FW_TCP_HASH_PRIME;
+    h = (h ^ dst_ip) * FW_TCP_HASH_PRIME;
+    /* Both 16 bit ports packed into one word */
+    h = (h ^ (((uint32_t)src_port << 16) | dst_port)) * FW_TCP_HASH_PRIME;
     return h % capacity;
 }
 
@@ -198,14 +232,53 @@ static inline uint64_t fw_tcp_elapsed(uint64_t now, uint64_t timestamp)
     return timestamp > now ? 0 : now - timestamp;
 }
 
+/* Filter state holds instance tables with the generic instance table type, but
+TCP tables have their own layout */
 static inline fw_tcp_table_t *fw_tcp_table(fw_instances_table_t *table)
 {
     return (fw_tcp_table_t *)table;
 }
 
-static inline fw_tcp_instance_t *fw_tcp_slots(fw_instances_table_t *table)
+/**
+ * Copy one side's tracking state, which another filter may be writing.
+ *
+ * The flags are loaded with acquire, pairing with the release store in
+ * fw_tcp_write_side, so the copy holds fields at least as new as the packet
+ * the flags describe. Fields may be from a later packet, which is the same as
+ * that packet having arrived slightly earlier, as fields the other side checks
+ * only move forward or are fixed once a fin is sent.
+ *
+ * @param side tracking state to read.
+ * @param copy set to a copy of the tracking state.
+ */
+static inline void fw_tcp_read_side(fw_tcp_packet_data_t *side, fw_tcp_packet_data_t *copy)
 {
-    return fw_tcp_table(table)->slots;
+    copy->flags = __atomic_load_n(&side->flags, __ATOMIC_ACQUIRE);
+    copy->wscale = __atomic_load_n(&side->wscale, __ATOMIC_RELAXED);
+    copy->seq = __atomic_load_n(&side->seq, __ATOMIC_RELAXED);
+    copy->ack = __atomic_load_n(&side->ack, __ATOMIC_RELAXED);
+    copy->end = __atomic_load_n(&side->end, __ATOMIC_RELAXED);
+    copy->max_win = __atomic_load_n(&side->max_win, __ATOMIC_RELAXED);
+    copy->granted_end = __atomic_load_n(&side->granted_end, __ATOMIC_RELAXED);
+}
+
+/**
+ * Write this filter's side of the tracking state. The flags are stored last
+ * with release, so a filter which loads them in fw_tcp_read_side also sees the
+ * other fields written here.
+ *
+ * @param side tracking state to write, only ever written by this filter.
+ * @param update new tracking state.
+ */
+static inline void fw_tcp_write_side(fw_tcp_packet_data_t *side, fw_tcp_packet_data_t *update)
+{
+    __atomic_store_n(&side->wscale, update->wscale, __ATOMIC_RELAXED);
+    __atomic_store_n(&side->seq, update->seq, __ATOMIC_RELAXED);
+    __atomic_store_n(&side->ack, update->ack, __ATOMIC_RELAXED);
+    __atomic_store_n(&side->end, update->end, __ATOMIC_RELAXED);
+    __atomic_store_n(&side->max_win, update->max_win, __ATOMIC_RELAXED);
+    __atomic_store_n(&side->granted_end, update->granted_end, __ATOMIC_RELAXED);
+    __atomic_store_n(&side->flags, update->flags, __ATOMIC_RELEASE);
 }
 
 /**
@@ -223,10 +296,16 @@ static inline fw_tcp_instance_t *fw_tcp_slots(fw_instances_table_t *table)
 static inline fw_tcp_instance_t *fw_tcp_table_find(fw_instances_table_t *table, uint16_t capacity, uint32_t src_ip,
                                                    uint16_t src_port, uint32_t dst_ip, uint16_t dst_port)
 {
-    fw_tcp_instance_t *slots = fw_tcp_slots(table);
-    uint16_t idx = fw_tcp_hash(fw_tcp_table(table)->hash_seed, src_ip, src_port, dst_ip, dst_port, capacity);
+    fw_tcp_table_t *tcp_table = fw_tcp_table(table);
+    /* The seed is written once when the owner starts, before it creates any
+    instances. Reading it early only fails to find an instance that can't exist
+    yet. */
+    uint32_t seed = __atomic_load_n(&tcp_table->hash_seed, __ATOMIC_RELAXED);
+    uint16_t idx = fw_tcp_hash(seed, src_ip, src_port, dst_ip, dst_port, capacity);
     for (uint16_t probes = 0; probes < capacity; probes++) {
-        fw_tcp_instance_t *slot = slots + idx;
+        fw_tcp_instance_t *slot = tcp_table->slots + idx;
+        /* Acquire pairs with the release in fw_tcp_filter_publish_instance, so
+        the connection details below are fully written */
         uint8_t slot_state = __atomic_load_n(&slot->slot_state, __ATOMIC_ACQUIRE);
         if (slot_state == FW_TCP_SLOT_EMPTY) {
             return NULL;
@@ -280,8 +359,10 @@ static inline fw_action_t fw_tcp_filter_find_action(fw_filter_state_t *state, ui
             continue;
         }
 
-        /* Return traffic belongs to the interface which first received it */
-        uint8_t claimed = __atomic_load_n(&instance->external_iface, __ATOMIC_ACQUIRE);
+        /* Return traffic belongs to the interface which first received it. The
+        claim is checked again when it is taken, so a stale value only means a
+        packet is dropped. */
+        uint8_t claimed = __atomic_load_n(&instance->external_iface, __ATOMIC_RELAXED);
         if (claimed == FW_TCP_NO_IFACE || claimed == iface) {
             *rule_id = instance->rule_id;
             *tcp_instance = instance;
@@ -328,59 +409,46 @@ static inline bool fw_tcp_fin_sent(uint8_t internal_flags, uint8_t external_flag
 /**
  * Determine the state of a connection from this filter's perspective.
  *
- * @param instance instance of the connection, NULL for a new connection.
- * @param is_internal whether the instance is owned by this filter.
- * @param internal_tracking set to the tracking state of this filter's side.
- * @param external_tracking set to the tracking state of the other side.
+ * @param own tracking state of this filter's side.
+ * @param peer tracking state of the other side.
  * @param conn_state set to the connection state.
  *
  * @return error status.
  */
-static inline fw_filter_err_t fw_tcp_extract_state(fw_tcp_instance_t *instance, bool is_internal,
-                                                   fw_tcp_packet_data_t **internal_tracking,
-                                                   fw_tcp_packet_data_t **external_tracking,
-                                                   fw_tcp_conn_state_t *conn_state)
+static inline fw_filter_err_t fw_tcp_conn_state(fw_tcp_packet_data_t *own, fw_tcp_packet_data_t *peer,
+                                                fw_tcp_conn_state_t *conn_state)
 {
-    /* No TCP state, new connection */
-    if (instance == NULL) {
-        *conn_state = TCP_NONE;
-        return FILTER_ERR_OKAY;
-    }
+    uint8_t own_flags = own->flags;
+    uint8_t peer_flags = peer->flags;
 
-    *internal_tracking = is_internal ? &instance->internal : &instance->external;
-    *external_tracking = is_internal ? &instance->external : &instance->internal;
-
-    uint8_t internal_flags = __atomic_load_n(&(*internal_tracking)->flags, __ATOMIC_ACQUIRE);
-    uint8_t external_flags = __atomic_load_n(&(*external_tracking)->flags, __ATOMIC_ACQUIRE);
-
-    if ((internal_flags | external_flags) & FW_TCP_RST_BIT) {
+    if ((own_flags | peer_flags) & FW_TCP_RST_BIT) {
         *conn_state = TCP_RESET;
-    } else if (fw_tcp_established(internal_flags, external_flags)
-               || fw_tcp_established(external_flags, internal_flags)
-               || fw_tcp_simultaneous_established(internal_flags, external_flags)) {
+    } else if (fw_tcp_established(own_flags, peer_flags) || fw_tcp_established(peer_flags, own_flags)
+               || fw_tcp_simultaneous_established(own_flags, peer_flags)) {
         /* Most common case checked first */
         *conn_state = TCP_ESTABLISHED;
-    } else if (fw_tcp_syn_sent(internal_flags, external_flags)) {
+    } else if (fw_tcp_syn_sent(own_flags, peer_flags)) {
         *conn_state = TCP_SYN_SENT;
-    } else if (fw_tcp_syn_sent(external_flags, internal_flags)) {
+    } else if (fw_tcp_syn_sent(peer_flags, own_flags)) {
         *conn_state = TCP_SYN_SEEN;
-    } else if (internal_flags == FW_TCP_SYN_BIT && external_flags == FW_TCP_SYN_BIT) {
+    } else if (own_flags == FW_TCP_SYN_BIT && peer_flags == FW_TCP_SYN_BIT) {
         *conn_state = TCP_SYN_BOTH;
-    } else if (fw_tcp_synack_sent(internal_flags, external_flags)) {
+    } else if (fw_tcp_synack_sent(own_flags, peer_flags)) {
         *conn_state = TCP_SYNACK_SENT;
-    } else if (fw_tcp_synack_sent(external_flags, internal_flags)) {
+    } else if (fw_tcp_synack_sent(peer_flags, own_flags)) {
         *conn_state = TCP_SYNACK_SEEN;
-    } else if (fw_tcp_fin_sent(internal_flags, external_flags)) {
+    } else if (fw_tcp_fin_sent(own_flags, peer_flags)) {
         *conn_state = TCP_FIN_SENT;
-    } else if (fw_tcp_fin_sent(external_flags, internal_flags)) {
+    } else if (fw_tcp_fin_sent(peer_flags, own_flags)) {
         *conn_state = TCP_FIN_SEEN;
-    } else if ((internal_flags & FW_TCP_FIN_BIT) && (external_flags & FW_TCP_FIN_BIT)) {
-        /* Both sides have sent a fin, check which have been acknowledged */
-        bool internal_fin_acked = (*external_tracking)->ack == (*internal_tracking)->seq + 1;
-        bool external_fin_acked = (*internal_tracking)->ack == (*external_tracking)->seq + 1;
-        if (internal_fin_acked && external_fin_acked) {
+    } else if ((own_flags & FW_TCP_FIN_BIT) && (peer_flags & FW_TCP_FIN_BIT)) {
+        /* Both sides have sent a fin, check which have been acknowledged. A
+        fin occupies one sequence number, so its ack is one past it. */
+        bool own_fin_acked = peer->ack == own->seq + 1;
+        bool peer_fin_acked = own->ack == peer->seq + 1;
+        if (own_fin_acked && peer_fin_acked) {
             *conn_state = TCP_CLOSED;
-        } else if (internal_fin_acked) {
+        } else if (own_fin_acked) {
             *conn_state = TCP_FINACK_SEEN;
         } else {
             *conn_state = TCP_FINACK_SENT;
@@ -422,7 +490,7 @@ static inline bool fw_tcp_in_window(fw_tcp_packet_data_t *sender, fw_tcp_packet_
         }
 
         /* Acknowledgements must not be older than a window */
-        uint32_t ack_win = sender->max_win > FW_TCP_MIN_ACK_WINDOW ? sender->max_win : FW_TCP_MIN_ACK_WINDOW;
+        uint32_t ack_win = MAX(sender->max_win, FW_TCP_MIN_ACK_WINDOW);
         if (fw_tcp_seq_before(pkt->ack_seq, receiver->end - ack_win)) {
             return false;
         }
@@ -461,6 +529,55 @@ static inline bool fw_tcp_rst_valid(fw_tcp_conn_state_t conn_state, fw_tcp_packe
 }
 
 /**
+ * Check for a retransmitted syn or syn-ack. These are permitted until the
+ * sender sends anything else.
+ *
+ * @param sender tracking state of the side which sent the packet.
+ * @param pkt packet to check.
+ *
+ * @return whether the packet repeats the sender's last syn or syn-ack.
+ */
+static inline bool fw_tcp_handshake_retransmission(fw_tcp_packet_data_t *sender, fw_tcp_packet_t *pkt)
+{
+    if (!pkt->syn || pkt->fin || pkt->end != sender->end) {
+        return false;
+    }
+
+    if (!pkt->ack) {
+        return sender->flags == FW_TCP_SYN_BIT;
+    }
+
+    return sender->flags == (FW_TCP_SYN_BIT | FW_TCP_ACK_BIT) && pkt->ack_seq == sender->ack;
+}
+
+/* A syn-ack acknowledging the other side's syn */
+static inline bool fw_tcp_synack_valid(fw_tcp_packet_data_t *receiver, fw_tcp_packet_t *pkt)
+{
+    return pkt->syn && pkt->ack && !pkt->fin && pkt->ack_seq == receiver->end;
+}
+
+/* A syn-ack in a simultaneous open, which must repeat the sender's own syn */
+static inline bool fw_tcp_simultaneous_synack_valid(fw_tcp_packet_data_t *sender, fw_tcp_packet_data_t *receiver,
+                                                    fw_tcp_packet_t *pkt)
+{
+    return fw_tcp_synack_valid(receiver, pkt) && pkt->end == sender->end;
+}
+
+/* The final ack of the three-way handshake */
+static inline bool fw_tcp_handshake_ack_valid(fw_tcp_packet_data_t *sender, fw_tcp_packet_data_t *receiver,
+                                              fw_tcp_packet_t *pkt)
+{
+    return !pkt->syn && pkt->ack && pkt->ack_seq == receiver->end && pkt->seq == sender->end;
+}
+
+/* Data or an ack on an open connection, which may include a fin */
+static inline bool fw_tcp_data_valid(fw_tcp_packet_data_t *sender, fw_tcp_packet_data_t *receiver,
+                                     fw_tcp_packet_t *pkt)
+{
+    return !pkt->syn && pkt->ack && fw_tcp_in_window(sender, receiver, pkt);
+}
+
+/**
  * Check a packet from a side which has sent a fin. Only retransmissions and
  * acks are allowed.
  *
@@ -495,10 +612,49 @@ static inline bool fw_tcp_after_fin_valid(fw_tcp_packet_data_t *sender, fw_tcp_p
 }
 
 /**
- * Record a permitted packet in the sender's tracking state. Once a fin has been
- * sent, its sequence number is kept.
+ * Check whether a packet, other than a rst or retransmitted syn, is valid in
+ * the connection's current state.
  *
+ * @param conn_state state of the connection.
  * @param sender tracking state of the side which sent the packet.
+ * @param receiver tracking state of the other side.
+ * @param pkt packet to check.
+ *
+ * @return whether the packet is valid.
+ */
+static inline bool fw_tcp_packet_valid(fw_tcp_conn_state_t conn_state, fw_tcp_packet_data_t *sender,
+                                       fw_tcp_packet_data_t *receiver, fw_tcp_packet_t *pkt)
+{
+    switch (conn_state) {
+    case TCP_SYN_SEEN:
+        /* A syn-ack, or a syn crossing the other side's syn (simultaneous open) */
+        return fw_tcp_synack_valid(receiver, pkt) || fw_tcp_new_syn(pkt);
+    case TCP_SYN_BOTH:
+        return fw_tcp_simultaneous_synack_valid(sender, receiver, pkt);
+    case TCP_SYNACK_SEEN:
+        return fw_tcp_handshake_ack_valid(sender, receiver, pkt)
+            || fw_tcp_simultaneous_synack_valid(sender, receiver, pkt);
+    case TCP_ESTABLISHED:
+    case TCP_FIN_SEEN:
+        /* The other side closing doesn't stop this side sending data and its fin */
+        return fw_tcp_data_valid(sender, receiver, pkt);
+    case TCP_FIN_SENT:
+    case TCP_FINACK_SENT:
+    case TCP_FINACK_SEEN:
+    case TCP_CLOSED:
+        return fw_tcp_after_fin_valid(sender, receiver, pkt);
+    default:
+        /* This side is waiting for a reply, or the connection was reset. Only
+        retransmitted syns and syn-acks are allowed, which are checked first. */
+        return false;
+    }
+}
+
+/**
+ * Update the sender's tracking state for a permitted packet. Once a fin has
+ * been sent, its sequence number is kept.
+ *
+ * @param sender copy of the tracking state of the side which sent the packet.
  * @param receiver tracking state of the other side, only read.
  * @param pkt permitted packet.
  */
@@ -534,14 +690,12 @@ static inline void fw_tcp_record_packet(fw_tcp_packet_data_t *sender, fw_tcp_pac
         sender->ack = pkt->ack_seq;
     }
 
-    uint8_t flags;
     if (sender->flags & FW_TCP_FIN_BIT) {
-        flags = fw_tcp_flags_to_bits(false, pkt->ack, true);
+        sender->flags = fw_tcp_flags_to_bits(false, pkt->ack, true);
     } else {
-        flags = fw_tcp_flags_to_bits(pkt->syn, pkt->ack, pkt->fin);
+        sender->flags = fw_tcp_flags_to_bits(pkt->syn, pkt->ack, pkt->fin);
         sender->seq = pkt->fin ? pkt->fin_seq : pkt->seq;
     }
-    __atomic_store_n(&sender->flags, flags, __ATOMIC_RELEASE);
 }
 
 /**
@@ -565,13 +719,15 @@ static inline fw_filter_err_t fw_tcp_filter_add_instance(fw_filter_state_t *stat
                                                          fw_tcp_instance_t **return_instance)
 {
     uint16_t capacity = state->instances_capacity;
-    fw_tcp_instance_t *slots = fw_tcp_slots(state->internal_instances_table);
-    uint16_t idx = fw_tcp_hash(fw_tcp_table(state->internal_instances_table)->hash_seed, src_ip, src_port, dst_ip,
-                               dst_port, capacity);
+    fw_tcp_table_t *table = fw_tcp_table(state->internal_instances_table);
+    uint16_t idx = fw_tcp_hash(table->hash_seed, src_ip, src_port, dst_ip, dst_port, capacity);
 
+    /* Use the first empty slot along the probe sequence, or a deleted slot no
+    neighbour filter can still be using. slot_state is only written by this
+    filter, so needs no atomic load here. */
     fw_tcp_instance_t *free_slot = NULL;
     for (uint16_t probes = 0; probes < capacity && free_slot == NULL; probes++) {
-        fw_tcp_instance_t *slot = slots + idx;
+        fw_tcp_instance_t *slot = table->slots + idx;
         if (slot->slot_state == FW_TCP_SLOT_EMPTY
             || (slot->slot_state == FW_TCP_SLOT_DELETED
                 && fw_tcp_elapsed(now, __atomic_load_n(&slot->timestamp, __ATOMIC_RELAXED))
@@ -585,6 +741,7 @@ static inline fw_filter_err_t fw_tcp_filter_add_instance(fw_filter_state_t *stat
         return FILTER_ERR_FULL;
     }
 
+    /* Neighbour filters don't read these until the slot is published */
     free_slot->src_ip = src_ip;
     free_slot->src_port = src_port;
     free_slot->dst_ip = dst_ip;
@@ -598,16 +755,20 @@ static inline fw_filter_err_t fw_tcp_filter_add_instance(fw_filter_state_t *stat
     return FILTER_ERR_OKAY;
 }
 
-/* Make a reserved instance visible to other filters */
+/* Make a reserved instance visible to other filters. Release pairs with the
+acquire in fw_tcp_table_find, so a filter which finds the instance also sees
+everything written to it before this. */
 static inline void fw_tcp_filter_publish_instance(fw_filter_state_t *state, fw_tcp_instance_t *instance)
 {
     __atomic_store_n(&instance->slot_state, FW_TCP_SLOT_VALID, __ATOMIC_RELEASE);
-    state->internal_instances_table->size++;
+    fw_tcp_table(state->internal_instances_table)->size++;
 }
 
 /**
  * Remove an instance owned by this filter. The slot isn't reused until
- * FW_TCP_REUSE_GRACE_NS has passed.
+ * FW_TCP_REUSE_GRACE_NS has passed. A neighbour filter part way through a
+ * packet may still forward it, the same as if it had arrived just before the
+ * removal.
  *
  * @param state address of filter state.
  * @param instance instance to remove.
@@ -618,12 +779,24 @@ static inline void fw_tcp_filter_remove_instance(fw_filter_state_t *state, fw_tc
 {
     __atomic_store_n(&instance->timestamp, now, __ATOMIC_RELAXED);
     __atomic_store_n(&instance->slot_state, FW_TCP_SLOT_DELETED, __ATOMIC_RELEASE);
-    state->internal_instances_table->size--;
+    fw_tcp_table(state->internal_instances_table)->size--;
 }
 
 /**
- * Remove an instance owned by this filter which has timed out. Fails if the
- * neighbour filter has updated the timestamp since it was checked.
+ * Remove an instance owned by this filter which has timed out, unless a
+ * neighbour filter permits a packet for it meanwhile.
+ *
+ * The neighbour stores the timestamp then loads slot_state, in
+ * fw_tcp_filter_touch_instance. This stores slot_state then loads the
+ * timestamp. All four accesses are sequentially consistent, so at least one
+ * side sees the other's store: either the new timestamp is seen here and the
+ * instance is kept, or the neighbour sees the instance deleted and drops its
+ * packet. With weaker orderings both could miss the other's store, removing a
+ * connection that just forwarded a packet.
+ *
+ * The neighbour's timestamp always differs from the one checked, as its clock
+ * is at most one tick behind and an instance is idle for at least
+ * TCP_MIN_TIMEOUT_NS before it times out.
  *
  * @param state address of filter state.
  * @param instance instance to remove.
@@ -636,20 +809,47 @@ static inline bool fw_tcp_filter_expire_instance(fw_filter_state_t *state, fw_tc
                                                  uint64_t timestamp, uint64_t now)
 {
     __atomic_store_n(&instance->slot_state, FW_TCP_SLOT_DELETED, __ATOMIC_SEQ_CST);
-    if (!__atomic_compare_exchange_n(&instance->timestamp, &timestamp, now, false, __ATOMIC_SEQ_CST,
-                                     __ATOMIC_SEQ_CST)) {
-        /* Traffic arrived after the timeout was checked, keep the connection */
+    if (__atomic_load_n(&instance->timestamp, __ATOMIC_SEQ_CST) != timestamp) {
+        /* A packet was permitted after the timeout was checked. Release so a
+        filter which finds the instance again sees its details, as when it was
+        first published. */
         __atomic_store_n(&instance->slot_state, FW_TCP_SLOT_VALID, __ATOMIC_RELEASE);
         return false;
     }
 
-    state->internal_instances_table->size--;
+    /* Start of the grace period before the slot can be reused */
+    __atomic_store_n(&instance->timestamp, now, __ATOMIC_RELAXED);
+    fw_tcp_table(state->internal_instances_table)->size--;
     return true;
 }
 
 /**
+ * Record that a packet was permitted, resetting the instance's timeout. A
+ * neighbour filter then checks the owner hasn't removed the instance since it
+ * was found, see fw_tcp_filter_expire_instance.
+ *
+ * @param instance instance the packet belongs to.
+ * @param is_internal whether the instance is owned by this filter.
+ * @param now current time in ns.
+ *
+ * @return whether the packet may be forwarded.
+ */
+static inline bool fw_tcp_filter_touch_instance(fw_tcp_instance_t *instance, bool is_internal, uint64_t now)
+{
+    if (is_internal) {
+        /* The owner can't race with itself removing the instance */
+        __atomic_store_n(&instance->timestamp, now, __ATOMIC_RELAXED);
+        return true;
+    }
+
+    __atomic_store_n(&instance->timestamp, now, __ATOMIC_SEQ_CST);
+    return __atomic_load_n(&instance->slot_state, __ATOMIC_SEQ_CST) == FW_TCP_SLOT_VALID;
+}
+
+/**
  * Turn deleted slots followed by an empty slot back into empty slots, to keep
- * lookups short.
+ * lookups short. Lookups stop at an empty slot, so a deleted slot can only be
+ * emptied once the slot after it is empty.
  *
  * @param state address of filter state.
  * @param now current time in ns.
@@ -657,22 +857,30 @@ static inline bool fw_tcp_filter_expire_instance(fw_filter_state_t *state, fw_tc
 static inline void fw_tcp_filter_clear_deleted(fw_filter_state_t *state, uint64_t now)
 {
     uint16_t capacity = state->instances_capacity;
-    fw_tcp_instance_t *slots = fw_tcp_slots(state->internal_instances_table);
+    fw_tcp_instance_t *slots = fw_tcp_table(state->internal_instances_table)->slots;
 
-    /* Go backwards through the table twice to handle wrapping around the end */
+    /* Go backwards so a run of deleted slots is emptied in one pass, and twice
+    around to handle runs which wrap past the end of the table */
     for (uint32_t step = 0; step < 2 * (uint32_t)capacity; step++) {
         uint16_t idx = capacity - 1 - (step % capacity);
         uint16_t next = (idx + 1 == capacity) ? 0 : idx + 1;
         if (slots[idx].slot_state == FW_TCP_SLOT_DELETED && slots[next].slot_state == FW_TCP_SLOT_EMPTY
             && fw_tcp_elapsed(now, __atomic_load_n(&slots[idx].timestamp, __ATOMIC_RELAXED))
                    >= FW_TCP_REUSE_GRACE_NS) {
-            __atomic_store_n(&slots[idx].slot_state, FW_TCP_SLOT_EMPTY, __ATOMIC_RELEASE);
+            /* Nothing is published with an empty slot, so relaxed is enough */
+            __atomic_store_n(&slots[idx].slot_state, FW_TCP_SLOT_EMPTY, __ATOMIC_RELAXED);
         }
     }
 }
 
 /**
- * Claim an instance for this filter's interface.
+ * Claim an instance for this filter's interface, so that only one neighbour
+ * filter writes the external side. Only the claim itself is shared, nothing
+ * is published with it, so relaxed ordering is enough.
+ *
+ * This is the only read-modify-write atomic in the TCP filter. sDDF builds with
+ * -mno-outline-atomics on AArch64, so it is compiled inline rather than as a
+ * call into a runtime library.
  *
  * @param instance instance owned by another filter.
  * @param iface interface of this filter.
@@ -682,8 +890,8 @@ static inline void fw_tcp_filter_clear_deleted(fw_filter_state_t *state, uint64_
 static inline bool fw_tcp_filter_claim_instance(fw_tcp_instance_t *instance, uint8_t iface)
 {
     uint8_t expected = FW_TCP_NO_IFACE;
-    if (__atomic_compare_exchange_n(&instance->external_iface, &expected, iface, false, __ATOMIC_ACQ_REL,
-                                    __ATOMIC_ACQUIRE)) {
+    if (__atomic_compare_exchange_n(&instance->external_iface, &expected, iface, false, __ATOMIC_RELAXED,
+                                    __ATOMIC_RELAXED)) {
         return true;
     }
 
