@@ -49,28 +49,30 @@ config.py:
 	cp $< $@
 
 $(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB)
-	PYTHONPATH=${SDDF}/tools/meta:$$PYTHONPATH $(PYTHON) $(METAPROGRAM) --sddf $(SDDF) --board $(MICROKIT_BOARD) --dtb $(DTB) --output . --sdf $(SYSTEM_FILE) --nfs-server $(NFS_SERVER) --nfs-dir $(NFS_DIRECTORY)
+	cp network_copy.elf network_copy_micropython.elf
+	cp network_copy.elf network_copy_nfs.elf
+	PYTHONPATH=${LIONSOS}:${SDDF}:$$PYTHONPATH $(PYTHON) $(METAPROGRAM) --board $(MICROKIT_BOARD) --dtb $(DTB) --output . --sdf $(SYSTEM_FILE) --nfs-server $(NFS_SERVER) --nfs-dir $(NFS_DIRECTORY)
 	$(OBJCOPY) --update-section .device_resources=serial_driver_device_resources.data serial_driver.elf
-	$(OBJCOPY) --update-section .serial_driver_config=serial_driver_config.data serial_driver.elf
-	$(OBJCOPY) --update-section .serial_virt_tx_config=serial_virt_tx.data serial_virt_tx.elf
-	$(OBJCOPY) --update-section .device_resources=ethernet_driver_device_resources.data eth_driver.elf
-	$(OBJCOPY) --update-section .net_driver_config=net_driver.data eth_driver.elf
-	$(OBJCOPY) --update-section .net_virt_rx_config=net_virt_rx.data network_virt_rx.elf
-	$(OBJCOPY) --update-section .net_virt_tx_config=net_virt_tx.data network_virt_tx.elf
-	$(OBJCOPY) --update-section .net_copy_config=net_copy_micropython_net_copier.data network_copy.elf network_copy_micropython.elf
-	$(OBJCOPY) --update-section .net_copy_config=net_copy_nfs_net_copier.data network_copy.elf network_copy_nfs.elf
+	$(OBJCOPY) --update-section .serial_driver_config=serial_driver_serial_driver_config.data serial_driver.elf
+	$(OBJCOPY) --update-section .serial_virt_tx_config=serial_virt_tx_serial_virt_tx_config.data serial_virt_tx.elf
+	$(OBJCOPY) --update-section .device_resources=eth_driver_device_resources.data eth_driver.elf
+	$(OBJCOPY) --update-section .net_driver_config=eth_driver_net_driver_config.data eth_driver.elf
+	$(OBJCOPY) --update-section .net_virt_rx_config=network_virt_rx_net_virt_rx_config.data network_virt_rx.elf
+	$(OBJCOPY) --update-section .net_virt_tx_config=network_virt_tx_net_virt_tx_config.data network_virt_tx.elf
+	$(OBJCOPY) --update-section .net_copy_config=network_copy_micropython_net_copy_config.data network_copy_micropython.elf
+	$(OBJCOPY) --update-section .net_copy_config=network_copy_nfs_net_copy_config.data network_copy_nfs.elf
 	$(OBJCOPY) --update-section .device_resources=timer_driver_device_resources.data timer_driver.elf
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_micropython.data micropython.elf
-	$(OBJCOPY) --update-section .net_client_config=net_client_micropython.data micropython.elf
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_micropython.data micropython.elf
-	$(OBJCOPY) --update-section .net_client_config=net_client_nfs.data nfs.elf
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_nfs.data nfs.elf
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_nfs.data nfs.elf
-	$(OBJCOPY) --update-section .fs_server_config=fs_server_nfs.data nfs.elf
-	$(OBJCOPY) --update-section .fs_client_config=fs_client_micropython.data micropython.elf
-	$(OBJCOPY) --update-section .nfs_config=nfs_config.data nfs.elf
-	$(OBJCOPY) --update-section .lib_sddf_lwip_config=lib_sddf_lwip_config_nfs.data nfs.elf
-	$(OBJCOPY) --update-section .lib_sddf_lwip_config=lib_sddf_lwip_config_micropython.data micropython.elf
+	$(OBJCOPY) --update-section .timer_client_config=micropython_timer_client_config.data micropython.elf
+	$(OBJCOPY) --update-section .net_client_config=micropython_net_client_config.data micropython.elf
+	$(OBJCOPY) --update-section .serial_client_config=micropython_serial_client_config.data micropython.elf
+	$(OBJCOPY) --update-section .net_client_config=nfs_net_client_config.data nfs.elf
+	$(OBJCOPY) --update-section .timer_client_config=nfs_timer_client_config.data nfs.elf
+	$(OBJCOPY) --update-section .serial_client_config=nfs_serial_client_config.data nfs.elf
+	$(OBJCOPY) --update-section .fs_server_config=nfs_fs_server_config.data nfs.elf
+	$(OBJCOPY) --update-section .fs_client_config=micropython_fs_client_config.data micropython.elf
+	$(OBJCOPY) --update-section .nfs_config=nfs_nfs_config.data nfs.elf
+	$(OBJCOPY) --update-section .lib_sddf_lwip_config=nfs_lib_sddf_lwip_config.data nfs.elf
+	$(OBJCOPY) --update-section .lib_sddf_lwip_config=micropython_lib_sddf_lwip_config.data micropython.elf
 	touch $@
 
 $(IMAGE_FILE) $(REPORT_FILE): $(IMAGES) $(SYSTEM_FILE)
