@@ -49,3 +49,16 @@ typedef struct __attribute__((__packed__)) tcp_hdr
     uint16_t urg_ptr;
     /* optional fields excluded */
 } tcp_hdr_t;
+
+/* doff counts the header length in units of this many bytes */
+#define TCP_DOFF_UNIT 4
+
+/* TCP option kinds */
+#define TCP_OPT_END 0
+#define TCP_OPT_NOP 1
+#define TCP_OPT_WSCALE 3
+
+/* Shortest option with a length byte, holding just its kind and length */
+#define TCP_OPT_MIN_LEN 2
+/* Length of the window scale option: kind, length and shift */
+#define TCP_OPT_WSCALE_LEN 3

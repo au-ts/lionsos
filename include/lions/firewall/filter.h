@@ -32,11 +32,14 @@ typedef enum {
     /* rule id does not point to a valid entry, or is the default action rule id */
     FILTER_ERR_INVALID_RULE_ID,
     /* unsupported action */
-    FILTER_ERR_UNSUPPORTED_ACTION
+    FILTER_ERR_UNSUPPORTED_ACTION,
+    /* instance is in an invalid state */
+    FILTER_ERR_INVALID_INSTANCE_STATE
 } fw_filter_err_t;
 
 static const char *fw_filter_err_str[] = {
-    "Ok.", "Out of memory error.", "Duplicate entry.", "Clashing entry.", "Invalid rule ID.", "Unsupported action."
+    "Ok.", "Out of memory error.", "Duplicate entry.", "Clashing entry.", "Invalid rule ID.", "Unsupported action.",
+    "Invalid instance state."
 };
 
 typedef enum {
@@ -413,6 +416,9 @@ static inline fw_filter_err_t fw_filter_add_instance(fw_filter_state_t *state, u
     return FILTER_ERR_OKAY;
 }
 
+static inline fw_action_t fw_filter_match_rule(fw_filter_state_t *state, uint32_t src_ip, uint16_t src_port,
+                                               uint32_t dst_ip, uint16_t dst_port, uint16_t *rule_id);
+
 /**
  * Find the filter action to be applied for a given source and destination ip
  * and port number. First external instances are checked so that return traffic
@@ -449,6 +455,26 @@ static inline fw_action_t fw_filter_find_action(fw_filter_state_t *state, uint32
         }
     }
 
+    return fw_filter_match_rule(state, src_ip, src_port, dst_ip, dst_port, rule_id);
+}
+
+/**
+ * Find the most specific filter rule matching a given source and destination
+ * ip and port number, without checking instances. Used by filters with their
+ * own instance format, which check their instances first.
+ *
+ * @param state address of filter state.
+ * @param src_ip source ip to match.
+ * @param src_port source port to match.
+ * @param dst_ip destination ip to match.
+ * @param dst_port destination port to match.
+ * @param rule_id id of matching rule, the default rule if no other matches.
+ *
+ * @return filter action of the matching rule.
+ */
+static inline fw_action_t fw_filter_match_rule(fw_filter_state_t *state, uint32_t src_ip, uint16_t src_port,
+                                               uint32_t dst_ip, uint16_t dst_port, uint16_t *rule_id)
+{
     /* Check rules for best match otherwise we match with the default rule */
     fw_rule_t *match = &state->rule_table->rules[DEFAULT_ACTION_IDX];
     for (uint16_t i = DEFAULT_ACTION_IDX + 1; i < state->rule_table->size; i++) {
@@ -526,6 +552,23 @@ static fw_filter_err_t fw_filter_remove_instances(fw_filter_state_t *state, uint
 }
 
 /**
+ * Set filter's default action, without removing instances created by the old
+ * default action. Used by filters with their own instance format, which remove
+ * their instances themselves.
+ *
+ * @param state address of filter state.
+ * @param new_action new default action.
+ *
+ * @return previous default action.
+ */
+static inline fw_action_t fw_filter_set_default_action(fw_filter_state_t *state, fw_action_t new_action)
+{
+    fw_action_t old_action = state->rule_table->rules[DEFAULT_ACTION_IDX].action;
+    state->rule_table->rules[DEFAULT_ACTION_IDX].action = new_action;
+    return old_action;
+}
+
+/**
  * Update filter's default action.
  *
  * @param state address of filter state.
@@ -535,30 +578,28 @@ static fw_filter_err_t fw_filter_remove_instances(fw_filter_state_t *state, uint
  */
 static inline fw_filter_err_t fw_filter_update_default_action(fw_filter_state_t *state, fw_action_t new_action)
 {
-    fw_action_t old_action = state->rule_table->rules[DEFAULT_ACTION_IDX].action;
-    if (new_action == old_action) {
-        return FILTER_ERR_OKAY;
-    }
-
-    if (old_action == FILTER_ACT_CONNECT) {
+    fw_action_t old_action = fw_filter_set_default_action(state, new_action);
+    if (old_action == FILTER_ACT_CONNECT && new_action != FILTER_ACT_CONNECT) {
         fw_filter_err_t err = fw_filter_remove_instances(state, DEFAULT_ACTION_RULE_ID);
         assert(err == FILTER_ERR_OKAY);
     }
-
-    state->rule_table->rules[DEFAULT_ACTION_IDX].action = new_action;
 
     return FILTER_ERR_OKAY;
 }
 
 /**
- * Remove a filter rule.
+ * Remove a filter rule from the rule table, without removing instances created
+ * by it. Used by filters with their own instance format, which remove their
+ * instances themselves.
  *
  * @param state address of filter state.
  * @param rule_id ID of rule to be deleted.
+ * @param action set to the action of the removed rule.
  *
  * @return error status.
  */
-static inline fw_filter_err_t fw_filter_remove_rule(fw_filter_state_t *state, uint16_t rule_id)
+static inline fw_filter_err_t fw_filter_remove_rule_entry(fw_filter_state_t *state, uint16_t rule_id,
+                                                          fw_action_t *action)
 {
     fw_filter_err_t err = rules_free_id(state, rule_id);
     if (err != FILTER_ERR_OKAY) {
@@ -575,12 +616,33 @@ static inline fw_filter_err_t fw_filter_remove_rule(fw_filter_state_t *state, ui
 
     assert(rule != NULL);
 
-    if ((fw_action_t)rule->action == FILTER_ACT_CONNECT) {
-        assert(fw_filter_remove_instances(state, rule_id) == FILTER_ERR_OKAY);
-    }
-
+    *action = (fw_action_t)rule->action;
     generic_array_shift(state->rule_table->rules, sizeof(fw_rule_t), state->rule_table->size,
                         rule - state->rule_table->rules);
     state->rule_table->size--;
+    return FILTER_ERR_OKAY;
+}
+
+/**
+ * Remove a filter rule.
+ *
+ * @param state address of filter state.
+ * @param rule_id ID of rule to be deleted.
+ *
+ * @return error status.
+ */
+static inline fw_filter_err_t fw_filter_remove_rule(fw_filter_state_t *state, uint16_t rule_id)
+{
+    fw_action_t action;
+    fw_filter_err_t err = fw_filter_remove_rule_entry(state, rule_id, &action);
+    if (err != FILTER_ERR_OKAY) {
+        return err;
+    }
+
+    if (action == FILTER_ACT_CONNECT) {
+        fw_filter_err_t remove_err = fw_filter_remove_instances(state, rule_id);
+        assert(remove_err == FILTER_ERR_OKAY);
+    }
+
     return FILTER_ERR_OKAY;
 }
