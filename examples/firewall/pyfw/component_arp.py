@@ -1,126 +1,170 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
-from sdfgen import SystemDescription
-from pyfw.component_base import Component
-from pyfw.constants import (
-    arp_cache_buffer,
+from acacia import (
+    Channel,
+    ConfigStruct,
+    Map,
+    MemoryRegion,
+    ProtectionDomain,
+    SchedulingProperties,
+    System,
+)
+
+from dep.sddf.acacia_sddf import RegionResourceFactory
+
+from pyfw.util import (
+    firewall_queue,
+)
+
+from examples.firewall.pyfw.data_structures import (
     arp_cache_region,
-    arp_queue_buffer,
     arp_queue_region,
-    BuildConstants,
-)
-from pyfw.component_net_interface import NetworkInterface
-from pyfw.specs import FirewallMemoryRegion
-from config_structs import (
-    Mac802Bytes,
-    FwArpConnection,
-    FwArpRequesterConfig,
-    FwArpResponderConfig,
-    RegionResource,
 )
 
-SDF_Channel = SystemDescription.Channel
+from pyfw.configuration import interfaces
 
-class ArpRequester(Component, FwArpRequesterConfig):
+
+def ArpConnectionFactory(
+    req_map: Map, res_map: Map, arp_ch: Channel, pd: ProtectionDomain
+):
+    fields = {
+        "request": RegionResourceFactory(req_map),
+        "response": RegionResourceFactory(res_map),
+        "capacity": arp_queue_region.capacity,
+        "ch": arp_ch.id_for_pd(pd),
+    }
+    return ConfigStruct(fields, type_name="fw_arp_connection_t")
+
+
+class ArpRequester(ProtectionDomain):
+    """
+    Firewall component responsible for generating ARP requests, and maintaining
+    a cache of ARP replies received.
+    """
+
     def __init__(
         self,
-        net_interface: NetworkInterface,
+        sdf: System,
+        idx: int,
         priority: int,
-        budget: int = 20000,
     ) -> None:
-        # Initialise base component class
+        self._idx = idx
+
         super().__init__(
-            f"arp_requester{net_interface.index}",
-            f"arp_requester{net_interface.index}.elf",
-            priority,
-            budget,
+            sdf,
+            name=f"arp_requester{self._idx}",
+            prog_image=f"arp_requester.elf",
+            scheduling=SchedulingProperties(priority),
         )
 
-        # Create an ARP entry cache
-        self._arp_cache_mr: FirewallMemoryRegion = FirewallMemoryRegion(
+        # Create an ARP entry cache and map into arp_requester
+        self._arp_cache_mr = MemoryRegion(
+            sdf,
             "arp_cache_" + self.name,
-            arp_cache_region.region_size,
+            arp_cache_region.size(self.sdf),
         )
 
-        # Initialise ARP requester config class
-        FwArpRequesterConfig.__init__(
-            self,
-            interface=net_interface.index,
-            mac_addr=net_interface.mac_list,
-            ip=net_interface.ip_int,
-            arp_clients=[],
-            arp_cache=self._arp_cache_mr.map(self.pd, "rw"),
-            arp_cache_capacity=arp_cache_buffer.capacity,
+        arp_cache_map = self.create_automap(
+            self._arp_cache_mr, Map.Permissions(r=True, w=True)
         )
 
+        self._config = {
+            "interface": self._idx,
+            "mac_addr": interfaces[self._idx].mac_list,
+            "ip": interfaces[self._idx].ip_int,
+            "arp_clients": [],
+            "num_arp_clients": 0,
+            "arp_cache": RegionResourceFactory(arp_cache_map),
+            "arp_cache_capacity": arp_cache_region.capacity,
+        }
 
-    # Add a client to the ARP requester - allows the client to make ARP requests
-    # and receive responses. Returns client ARP connection.
-    def add_arp_client(
+    def connect_client(
         self,
-        client: Component,
-    ) -> FwArpConnection:
-
-        # Create and map the ARP request queue memory region
-        arp_req_mr = FirewallMemoryRegion(
-            "fw_req_queue_" + client.name + "_" + self.name,
-            arp_queue_region.region_size,
-        )
-        client_req_region = arp_req_mr.map(client.pd, "rw")
-        arp_req_region = arp_req_mr.map(self.pd, "rw")
-
-        # Create and map the ARP response queue memory region
-        arp_res_mr = FirewallMemoryRegion(
-            "fw_res_queue_" + client.name + "_" + self.name,
-            arp_queue_region.region_size,
-        )
-        client_res_region = arp_res_mr.map(client.pd, "rw")
-        arp_res_region = arp_res_mr.map(self.pd, "rw")
-
-        ch = SDF_Channel(client.pd, self.pd)
-        BuildConstants.sdf().add_channel(ch)
-
-        assert self.arp_clients is not None
-        self.arp_clients.append(
-            FwArpConnection(request=arp_req_region, response=arp_res_region,
-                                   capacity=arp_queue_buffer.capacity, ch=ch.pd_b_id)
+        client: ProtectionDomain,
+    ) -> ConfigStruct:
+        """
+        Add a client to the ARP requester. This allows the client to request the
+        arp_requester to send ARP requests on its behalf. Responses will be
+        returned via an ARP response queue.
+        """
+        # Create ARP request queue
+        cli_req_map, arp_req_map, arp_ch = firewall_queue(
+            client, self, "fw_req_queue_", arp_queue_region.size(self.sdf)
         )
 
-        return FwArpConnection(request=client_req_region, response=client_res_region,
-                               capacity=arp_queue_buffer.capacity, ch=ch.pd_a_id)
+        # Create ARP response queue (channel shared with request queue)
+        cli_res_map, arp_res_map = firewall_queue(
+            client,
+            self,
+            "fw_res_queue_",
+            arp_queue_region.size(self.sdf),
+            create_channel=False,
+        )
 
-    # Maps the ARP entry cache read-only into another PD
-    def share_cache(self, client: Component) -> RegionResource:
-        client_cache_region = self._arp_cache_mr.map(client.pd, "r")
-        return client_cache_region
+        self._config["arp_clients"].append(
+            ArpConnectionFactory(arp_req_map, arp_res_map, arp_ch, self)
+        )
 
-    def finalise_config(self) -> None:
-        assert self.mac_addr is not None and len(self.mac_addr) == Mac802Bytes
-        assert self.ip is not None and self.ip != 0
+        self._config["num_arp_clients"] += 1
 
-class ArpResponder(Component, FwArpResponderConfig):
+        return ArpConnectionFactory(cli_req_map, cli_res_map, arp_ch, client)
+
+    def map_arp_cache(self, client: ProtectionDomain) -> ConfigStruct:
+        """
+        Map the ARP entry cache read-only into another PD.
+        """
+
+        cache_map = client.create_automap(
+            self._arp_cache_mr, Map.Permissions(r=True, w=False)
+        )
+
+        return RegionResourceFactory(cache_map)
+
+    def generate_config_structs(self) -> list[ConfigStruct]:
+        assert len(self._config["arp_clients"]) == self._config["num_arp_clients"]
+
+        arp_req_config = ConfigStruct(
+            self._config,
+            "fw_arp_requester_config_t",
+            section_name="fw_arp_requester_config",
+            pd=self,
+        )
+
+        return [arp_req_config]
+
+
+class ArpResponder(ProtectionDomain):
+    """
+    Firewall component responsible for replying to ARP requests.
+    """
+
     def __init__(
         self,
-        net_interface: NetworkInterface,
+        sdf: System,
+        idx: int,
         priority: int,
-        budget: int = 20000,
     ) -> None:
-        # Initialise base component class
+        self._idx = idx
+
         super().__init__(
-            f"arp_responder{net_interface.index}",
-            f"arp_responder{net_interface.index}.elf",
-            priority,
-            budget,
+            sdf,
+            name=f"arp_responder{self._idx}",
+            prog_image=f"arp_responder.elf",
+            scheduling=SchedulingProperties(priority),
         )
 
-        # Initialise ARP requester config class
-        FwArpResponderConfig.__init__(
-            self,
-            interface=net_interface.index,
-            mac_addr=net_interface.mac_list,
-            ip=net_interface.ip_int,
+        self._config = {
+            "interface": self._idx,
+            "mac_addr": interfaces[self._idx].mac_list,
+            "ip": interfaces[self._idx].ip_int,
+        }
+
+    def generate_config_structs(self) -> list[ConfigStruct]:
+        arp_res_config = ConfigStruct(
+            self._config,
+            "fw_arp_responder_config_t",
+            section_name="fw_arp_responder_config",
+            pd=self,
         )
 
-    def finalise_config(self) -> None:
-        assert self.mac_addr is not None and len(self.mac_addr) == Mac802Bytes
-        assert self.ip is not None and self.ip != 0
+        return [arp_res_config]

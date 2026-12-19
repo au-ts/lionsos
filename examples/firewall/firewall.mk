@@ -50,20 +50,6 @@ FIREWALL_ARP := $(FIREWALL_SRC_DIR)/arp
 
 METAPROGRAM := $(FIREWALL_SRC_DIR)/meta.py
 
-SDFGEN_HELPER := $(FIREWALL_SRC_DIR)/sdfgen_helper.py
-PYFW_GENERATED_CONFIG := config_structs.py
-# Headers containing config structs and dependencies
-FIREWALL_CONFIG_HEADERS := \
-	$(SDDF)/include/sddf/resources/common.h \
-	$(SDDF)/include/sddf/network/mac802.h \
-	$(SDDF)/include/sddf/resources/device.h \
-	$(SDDF)/include/sddf/network/constants.h \
-	$(SDDF)/include/sddf/network/config.h \
-	$(LIONSOS)/include/lions/firewall/common.h \
-	$(LIONSOS)/include/lions/firewall/filter.h \
-	$(LIONSOS)/include/lions/firewall/routing.h \
-	$(LIONSOS)/include/lions/firewall/config.h
-
 PYFW_CLASS_FILES := $(wildcard $(FIREWALL_SRC_DIR)/pyfw/*)
 
 IMAGES += arp_requester.elf arp_responder.elf routing.elf micropython.elf \
@@ -76,7 +62,7 @@ DEPS := $(IMAGES:.elf=.d)
 
 SYSTEM_FILE := firewall.system
 
-$(ETH_DRIV) $(IMAGES): $(LIONS_LIBC)/lib/libc.a libsddf_util_debug.a
+$(ETH_DRIV) $(ETH_DRIV1) $(ETH_DRIV2) $(IMAGES): $(LIONS_LIBC)/lib/libc.a libsddf_util_debug.a
 
 vpath %.c $(SDDF) $(FIREWALL_SRC_DIR) $(FIREWALL_NET_COMPONENTS) $(FIREWALL_FILTERS) $(FIREWALL_ICMP) $(FIREWALL_ROUTING) $(FIREWALL_ARP)
 
@@ -110,100 +96,10 @@ routing.elf: routing.o packet_queue.o routing_table.o libsddf_util.a
 
 include $(FIREWALL_NET_COMPONENTS)/firewall_network_components.mk
 
-$(PYFW_GENERATED_CONFIG): $(SDFGEN_HELPER) $(FIREWALL_CONFIG_HEADERS)
-	$(PYTHON) $(SDFGEN_HELPER) \
-		--configs "$(FIREWALL_CONFIG_HEADERS)" \
-		--output $@
-
 $(SYSTEM_FILE): $(METAPROGRAM) $(IMAGES) $(DTB) $(CHECK_FLAGS_BOARD_MD5) $(PYFW_GENERATED_CONFIG) $(PYFW_CLASS_FILES)
-	PYTHONPATH=$(BUILD_DIR):$(FIREWALL_SRC_DIR):${SDDF}/tools/meta:$$PYTHONPATH $(PYTHON) $(METAPROGRAM) \
+	PYTHONPATH=$(LIONSOS):$(FIREWALL_SRC_DIR):$(PYTHONPATH) $(PYTHON) $(METAPROGRAM) \
 		--sddf $(SDDF) --board $(MICROKIT_BOARD) \
-		--dtb $(DTB) --output . --sdf $(SYSTEM_FILE) \
-		--objcopy $(OBJCOPY) --objdump $(OBJDUMP) \
-		--num_interfaces $(FIREWALL_INTERFACE_COUNT)
-
-# Serial configs
-	$(OBJCOPY) --update-section .device_resources=serial_driver_device_resources.data serial_driver.elf
-	$(OBJCOPY) --update-section .serial_driver_config=serial_driver_config.data serial_driver.elf
-	$(OBJCOPY) --update-section .serial_virt_tx_config=serial_virt_tx.data serial_virt_tx.elf
-
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_responder0.data arp_responder0.elf
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_requester0.data arp_requester0.elf
-
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_responder1.data arp_responder1.elf
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_requester1.data arp_requester1.elf
-
-ifeq ($(FIREWALL_INTERFACE_COUNT),3)
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_responder2.data arp_responder2.elf
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_arp_requester2.data arp_requester2.elf
-endif
-
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_routing.data routing.elf
-	$(OBJCOPY) --update-section .serial_client_config=serial_client_micropython.data micropython.elf
-
-# Timer configs
-	$(OBJCOPY) --update-section .device_resources=timer_driver_device_resources.data timer_driver.elf
-
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_arp_requester0.data arp_requester0.elf
-
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_arp_requester1.data arp_requester1.elf
-
-ifeq ($(FIREWALL_INTERFACE_COUNT),3)
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_arp_requester2.data arp_requester2.elf
-endif
-
-	$(OBJCOPY) --update-section .timer_client_config=timer_client_micropython.data micropython.elf
-
-# Interface 0 components
-	$(OBJCOPY) --update-section .device_resources=net_data0/ethernet_driver0_device_resources.data eth_driver0.elf
-	$(OBJCOPY) --update-section .net_driver_config=net_data0/net_driver.data eth_driver0.elf
-
-	$(OBJCOPY) --update-section .net_virt_rx_config=net_data0/net_virt_rx.data firewall_network_virt_rx0.elf
-	$(OBJCOPY) --update-section .net_virt_tx_config=net_data0/net_virt_tx.data firewall_network_virt_tx0.elf
-
-	$(OBJCOPY) --update-section .net_client_config=net_data0/net_client_arp_requester0.data arp_requester0.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data0/net_client_arp_responder0.data arp_responder0.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data0/net_client_icmp_filter0.data icmp_filter0.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data0/net_client_udp_filter0.data udp_filter0.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data0/net_client_tcp_filter0.data tcp_filter0.elf
-
-	$(OBJCOPY) --update-section .net_config_0=net_data0/net_client_icmp_module.data icmp_module.elf
-
-# Interface 1 components
-	$(OBJCOPY) --update-section .device_resources=net_data1/ethernet_driver1_device_resources.data eth_driver1.elf
-	$(OBJCOPY) --update-section .net_driver_config=net_data1/net_driver.data eth_driver1.elf
-
-	$(OBJCOPY) --update-section .net_virt_rx_config=net_data1/net_virt_rx.data firewall_network_virt_rx1.elf
-	$(OBJCOPY) --update-section .net_virt_tx_config=net_data1/net_virt_tx.data firewall_network_virt_tx1.elf
-
-	$(OBJCOPY) --update-section .net_client_config=net_data1/net_client_arp_requester1.data arp_requester1.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data1/net_client_arp_responder1.data arp_responder1.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data1/net_client_icmp_filter1.data icmp_filter1.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data1/net_client_udp_filter1.data udp_filter1.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data1/net_client_tcp_filter1.data tcp_filter1.elf
-
-	$(OBJCOPY) --update-section .net_config_1=net_data1/net_client_icmp_module.data icmp_module.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data1/net_client_micropython.data micropython.elf
-	$(OBJCOPY) --update-section .lib_sddf_lwip_config=lib_sddf_lwip_config_micropython.data micropython.elf
-
-ifeq ($(FIREWALL_INTERFACE_COUNT),3)
-# Interface 2 components
-	$(OBJCOPY) --update-section .device_resources=net_data2/ethernet_driver2_device_resources.data eth_driver2.elf
-	$(OBJCOPY) --update-section .net_driver_config=net_data2/net_driver.data eth_driver2.elf
-
-	$(OBJCOPY) --update-section .net_virt_rx_config=net_data2/net_virt_rx.data firewall_network_virt_rx2.elf
-	$(OBJCOPY) --update-section .net_virt_tx_config=net_data2/net_virt_tx.data firewall_network_virt_tx2.elf
-
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_arp_requester2.data arp_requester2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_arp_responder2.data arp_responder2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_icmp_filter2.data icmp_filter2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_udp_filter2.data udp_filter2.elf
-	$(OBJCOPY) --update-section .net_client_config=net_data2/net_client_tcp_filter2.data tcp_filter2.elf
-
-	$(OBJCOPY) --update-section .net_config_2=net_data2/net_client_icmp_module.data icmp_module.elf
-endif
-
-	touch $@
+		--dtb $(DTB) --output . --sdf $(SYSTEM_FILE)
 
 $(IMAGE_FILE) $(REPORT_FILE): $(IMAGES) $(SYSTEM_FILE)
 	$(MICROKIT_TOOL) $(SYSTEM_FILE) --search-path $(BUILD_DIR) --board $(MICROKIT_BOARD) --config $(MICROKIT_CONFIG) -o $(IMAGE_FILE) -r $(REPORT_FILE)

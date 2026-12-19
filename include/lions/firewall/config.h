@@ -145,7 +145,6 @@ typedef struct fw_filter_config {
     uint8_t num_external_instances;
     uint16_t instances_capacity;
     fw_webserver_filter_config_t webserver;
-    region_resource_t rule_id_bitmap;
     fw_connection_resource_t icmp_module;
     fw_rule_t initial_rules[FW_MAX_INITIAL_FILTER_RULES];
     uint8_t num_initial_rules;

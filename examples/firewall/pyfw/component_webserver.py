@@ -1,62 +1,71 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
-from sdfgen import SystemDescription
-from pyfw.component_base import Component
-from pyfw.constants import (
-    BuildConstants,
-    supported_protocols,
-)
-from config_structs import (
-    Mac802Bytes,
-    FwWebserverConfig,
-    FwWebserverInterfaceConfig,
+from acacia import (
+    ConfigStruct,
+    ProtectionDomain,
+    SchedulingProperties,
+    System,
 )
 
-SDF_Channel = SystemDescription.Channel
+from pyfw.configuration import WEBSERVER_TX_IFACE_IDX, interfaces
 
-class Webserver(Component, FwWebserverConfig):
+
+class Webserver(ProtectionDomain):
+    """Micropython webserver for configuring firewall rules and routes."""
+
     def __init__(
         self,
+        sdf: System,
         priority: int = 1,
-        budget: int = 20000,
         stack_size: int = 0x10000,
     ) -> None:
-        # Initialise base component class
         super().__init__(
-            "micropython",
-            "micropython.elf",
-            priority,
-            budget,
+            sdf,
+            name="micropython",
+            prog_image="micropython.elf",
             stack_size=stack_size,
+            scheduling=SchedulingProperties(priority),
         )
 
-        # Create per-interface resources
-        self._interfaces: list[FwWebserverInterfaceConfig] = []
-        for iface in BuildConstants.interfaces():
-            self._interfaces.append(
-                FwWebserverInterfaceConfig(
-                    mac_addr=iface.mac_list,
-                    ip=iface.ip_int,
-                    name=iface.name,
-                    filters=[],
-                    data=None,
-                    rx_free=None,
-                )
+        self.config = {
+            "interfaces": [
+                {
+                    "mac_addr": iface.mac_list,
+                    "ip": iface.ip_int,
+                    "name": iface.name,
+                    "filters": [],
+                    "num_filters": 0,
+                    "data": None,
+                    "rx_free": None,
+                }
+                for iface in interfaces
+            ],
+            "num_interfaces": len(interfaces),
+            "router": None,
+            "arp_queue": None,
+            "tx_interface": WEBSERVER_TX_IFACE_IDX,
+        }
+
+    def generate_config_structs(self):
+        assert (
+            self.config["router"] is not None and self.config["arp_queue"] is not None
+        )
+        assert any(
+            iface["data"] is not None and iface["rx_free"] is not None
+            for iface in self.config["interfaces"]
+        )
+        # Update filter counts for each interface
+        for iface in self.config["interfaces"]:
+            iface["num_filters"] = len(iface["filters"])
+
+        # Convert interface dictionaries to config structs
+        interface_fields = [ConfigStruct(iface) for iface in self.config["interfaces"]]
+        self.config["interfaces"] = interface_fields
+        return [
+            ConfigStruct(
+                self.config,
+                "fw_webserver_config_t",
+                section_name="fw_webserver_config",
+                pd=self,
             )
-
-        # Initialise Webserver config class
-        FwWebserverConfig.__init__(
-            self,
-            interfaces=self._interfaces,
-            router=None,
-            arp_queue=None,
-            tx_interface=BuildConstants.webserver_tx_interface_idx(),
-        )
-
-    def finalise_config(self) -> None:
-        assert self.interfaces is not None and len(self.interfaces) == len(BuildConstants.interfaces())
-        for iface in self.interfaces:
-            assert iface.mac_addr is not None and len(iface.mac_addr) == Mac802Bytes
-            assert iface.ip is not None and iface.ip != 0
-            assert iface.name is not None and iface.name != ""
-            assert iface.filters is not None and len(iface.filters) == len(supported_protocols)
+        ]

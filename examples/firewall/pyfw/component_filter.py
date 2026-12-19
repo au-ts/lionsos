@@ -1,153 +1,182 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
-from sdfgen import SystemDescription
-from pyfw.component_base import Component
-from pyfw.constants import (
-    BuildConstants,
-    supported_protocols,
+from acacia import (
+    Channel,
+    ConfigStruct,
+    Map,
+    MemoryRegion,
+    ProtectionDomain,
+    SchedulingProperties,
+    System,
+)
+
+from dep.sddf.acacia_sddf import RegionResourceFactory
+
+from pyfw.configuration import (
+    FilterActions,
     supported_filter_actions,
-    filter_instances_buffer,
+    supported_protocols,
+    interfaces,
+)
+
+from pyfw.data_structures import (
     filter_instances_region,
-    filter_rules_buffer,
     filter_rules_region,
-    filter_rule_bitmap_region,
-    dma_buffer_queue,
-    dma_buffer_queue_region,
-)
-from pyfw.specs import FirewallMemoryRegion
-from config_structs import (
-    FwConnectionResource,
-    FwFilterConfig,
-    FwWebserverFilterConfig,
 )
 
-SDF_Channel = SystemDescription.Channel
 
-class Filter(Component, FwFilterConfig):
-    """Per-interface protocol filter."""
-    instance_regions: dict[int, list[FirewallMemoryRegion]] = {}
+def WebserverFilterConfigFactory(
+    protocol: int, update_ch: Channel, pd: ProtectionDomain, rules_map: Map
+):
+    fields = {
+        "protocol": protocol,
+        "ch": update_ch.id_for_pd(pd),
+        "rules": RegionResourceFactory(rules_map),
+        "rules_capacity": filter_rules_region.capacity,
+        "actions": [action.value for action in supported_filter_actions[protocol]],
+    }
+    return ConfigStruct(fields, type_name="fw_webserver_filter_config_t")
+
+
+class Filter(ProtectionDomain):
+    """
+    Filter components are responsible for permitting, dropping or tracking
+    traffic. Each filter receives traffic from a single interface, of a single
+    IP protocol.
+    """
+
+    # Dictionary of MRs used for connection tracking (instance regions):
+    #
+    # instance_regions[protocol][iface_idx] =
+    #    instance region of `protocol` filter receiving traffic on interface `iface_idx`
+    #
+    # Instance regions are stored so that they can be mapped into other filters
+    # of the same protocol later
+    instance_regions: dict[int, dict[int, MemoryRegion]] = {
+        protocol: {} for protocol in supported_protocols
+    }
 
     def __init__(
         self,
-        iface_index: int,
+        sdf: System,
+        idx: int,
         protocol: int,
         priority: int,
-        budget: int = 20000,
     ) -> None:
-        # Ensure protocol is supported
-        if protocol not in supported_protocols:
-            supported = ", ".join(hex(p) for p in sorted(supported_protocols))
-            raise ValueError(
-                f"Unsupported protocol {protocol:#x}; supported protocol numbers: {supported}"
-            )
-        proto_name = supported_protocols[protocol]
 
-        # Initialise base component class
+        self._idx = idx
+        self._protocol = protocol
+        protocol_name = supported_protocols[self._protocol]
+
         super().__init__(
-            f"{proto_name}_filter{iface_index}",
-            f"{proto_name}_filter{iface_index}.elf",
-            priority,
-            budget,
+            sdf,
+            name=f"{protocol_name}_filter{self._idx}",
+            prog_image=f"{protocol_name}_filter.elf",
+            scheduling=SchedulingProperties(priority),
+        )
+
+        initial_rules = interfaces[self._idx].filter_config[self._protocol]
+        assert all(
+            FilterActions(rule.fields["action"])
+            in supported_filter_actions[self._protocol]
+            for rule in initial_rules
         )
 
         # Create local instances region
-        self._local_instance_mr = FirewallMemoryRegion(
+        instance_mr = MemoryRegion(
+            sdf,
             "instances_" + self.name,
-            filter_instances_region.region_size,
+            filter_instances_region.size(self.sdf),
         )
+        Filter.instance_regions[self._protocol][self._idx] = instance_mr
 
-        # Store region to map into filters of the same protocol later
-        if protocol in Filter.instance_regions.keys():
-            Filter.instance_regions[protocol].append(self._local_instance_mr)
-        else:
-            Filter.instance_regions[protocol] = [self._local_instance_mr]
+        instance_map = self.create_automap(instance_mr, Map.Permissions(r=True, w=True))
 
-        # Create filter rule region
-        self._filter_rules_mr = FirewallMemoryRegion(
+        # Create filter rule and rule ID bitmap region
+        self._rules_mr = MemoryRegion(
+            sdf,
             "filter_rules_" + self.name,
-            filter_rules_region.region_size,
+            filter_rules_region.size(self.sdf),
         )
 
-        # Create rule id bitmap region
-        rule_id_bitmap_mr = FirewallMemoryRegion(
-            "rule_bitmap_" + self.name,
-            filter_rule_bitmap_region.region_size,
+        self._rules_map = self.create_automap(
+            self._rules_mr, Map.Permissions(r=True, w=True)
         )
 
-        # Initialise filter config class
-        FwFilterConfig.__init__(
-            self,
-            interface=iface_index,
-            router=None,
-            internal_instances=self._local_instance_mr.map(self.pd, "rw"),
-            external_instances=[],
-            instances_capacity=filter_instances_buffer.capacity,
-            webserver=FwWebserverFilterConfig(
-                protocol=protocol,
-                ch=None,
-                rules=self._filter_rules_mr.map(self.pd, "rw"),
-                rules_capacity=filter_rules_buffer.capacity,
-                actions=supported_filter_actions[protocol],
-            ),
-            rule_id_bitmap=rule_id_bitmap_mr.map(self.pd, "rw"),
-            icmp_module=None,
-            initial_rules=BuildConstants.initial_rules()[iface_index][protocol],
+        self.config = {
+            "interface": self._idx,
+            "router": None,
+            "internal_instances": RegionResourceFactory(instance_map),
+            "external_instances": [],
+            "num_external_instances": 0,
+            "instances_capacity": filter_instances_region.capacity,
+            "webserver": None,
+            "icmp_module": None,
+            "initial_rules": initial_rules,
+            "num_initial_rules": len(initial_rules),
+        }
+
+    def connect_webserver(self, webserver: ProtectionDomain) -> ConfigStruct:
+        """
+        Map the filter rule memory region read-only into the webserver and
+        create a channel for the webserver to PPC to update filtering rules.
+        Returns the webserver's side of the connection as a ConfigStruct.
+        """
+        # Webserver should only be connected once
+        assert self.config["webserver"] == None
+
+        # Map rules region into webserver read-only
+        web_rules_map = webserver.create_automap(
+            self._rules_mr, Map.Permissions(r=True, w=False)
         )
 
-    def connect_webserver(self, webserver: Component) -> FwWebserverFilterConfig:
-        # Map rules region into webserver
-       web_rules_region = self._filter_rules_mr.map(webserver.pd, "r")
+        # Create filter-webserver update channel
+        web_update_ch = Channel(
+            self.sdf,
+            Channel.End(webserver, can_notify=False, can_pp=True),
+            Channel.End(self, can_notify=False, can_pp=False),
+        )
 
-       # Create filter-webserver channel
-       web_update_ch = SDF_Channel(webserver.pd, self.pd, pp_a=True)
-       BuildConstants.sdf().add_channel(web_update_ch)
+        self.config["webserver"] = WebserverFilterConfigFactory(
+            self._protocol, web_update_ch, self, self._rules_map
+        )
 
-       # Update filter config
-       assert self.webserver is not None
-       self.webserver.ch = web_update_ch.pd_b_id
+        return WebserverFilterConfigFactory(
+            self._protocol, web_update_ch, webserver, web_rules_map
+        )
 
-       # Return webserver config
-       assert self.webserver.protocol is not None
-       assert self.webserver.actions is not None
-       return FwWebserverFilterConfig(
-                protocol=self.webserver.protocol,
-                ch=web_update_ch.pd_a_id,
-                rules=web_rules_region,
-                rules_capacity=filter_rules_buffer.capacity,
-                actions=self.webserver.actions,
+    def map_instance_regions(self):
+        for idx, ext_instance in Filter.instance_regions[self._protocol].items():
+            if idx == self._idx:
+                continue
+
+            ext_instance_map = self.create_automap(
+                ext_instance, Map.Permissions(r=True, w=False)
             )
 
-    def connect_router(self, router: Component) -> FwConnectionResource:
-        # Create tx queue with router
-        router_queue_mr = FirewallMemoryRegion(
-            "fw_queue_" + self.name + "_" + router.name,
-            dma_buffer_queue_region.region_size,
+            self.config["external_instances"].append(
+                RegionResourceFactory(ext_instance_map)
+            )
+
+            self.config["num_external_instances"] += 1
+
+    def generate_config_structs(self) -> list[ConfigStruct]:
+        assert (
+            self.config["router"] is not None
+            and self.config["webserver"] is not None
+            and self.config["num_external_instances"]
+            == len(Filter.instance_regions[self._protocol]) - 1
         )
 
-        # Create filter-router channel
-        router_ch = SDF_Channel(self.pd, router.pd)
-        BuildConstants.sdf().add_channel(router_ch)
+        # Not all filters have an ICMP module connection
+        if self.config["icmp_module"] is None:
+            self.config["icmp_module"] = ConfigStruct({}, empty=True)
 
-        # Update filter config
-        self.router = FwConnectionResource(
-            queue=router_queue_mr.map(self.pd, "rw"),
-            capacity=dma_buffer_queue.capacity,
-            ch=router_ch.pd_a_id,
-
-        )
-
-        # Return router config
-        return FwConnectionResource(
-            queue=router_queue_mr.map(router.pd, "rw"),
-            capacity=dma_buffer_queue.capacity,
-            ch=router_ch.pd_b_id,
-
-        )
-
-    def finalise_config(self) -> None:
-        # Create external instance mappings
-        external_mrs = Filter.instance_regions[self.webserver.protocol]
-        self.external_instances = [
-            instance_mr.map(self.pd, "r") for instance_mr in external_mrs if instance_mr != self._local_instance_mr
+        return [
+            ConfigStruct(
+                self.config,
+                "fw_filter_config_t",
+                section_name="fw_filter_config",
+                pd=self,
+            )
         ]
-        assert len(self.external_instances) == len(BuildConstants.interfaces()) - 1

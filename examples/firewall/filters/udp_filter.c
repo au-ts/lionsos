@@ -235,7 +235,7 @@ void init(void)
     fw_queue_init(&icmp_queue, filter_config.icmp_module.queue.vaddr, sizeof(icmp_req_t),
                   filter_config.icmp_module.capacity);
 
-    fw_filter_state_init(&filter_state, filter_config.webserver.rules.vaddr, filter_config.rule_id_bitmap.vaddr,
+    fw_filter_state_init(&filter_state, filter_config.webserver.rules.vaddr,
                          filter_config.webserver.rules_capacity, filter_config.internal_instances.vaddr,
                          filter_config.external_instances, filter_config.instances_capacity,
                          filter_config.initial_rules, filter_config.num_initial_rules,
