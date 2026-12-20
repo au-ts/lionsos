@@ -18,7 +18,7 @@ MUSL := musllibc
 LIBC := libc
 LIONS_LIBC = $(abspath $(LIBC))
 
-CFLAGS += -I$(LIONS_LIBC)/include
+CFLAGS += -isystem$(LIONS_LIBC)/include
 
 LIB_C_POSIX_FILES := $(wildcard $(LIB_C_DIR)/posix/*.c)
 LIB_C_POSIX_OBJ := $(addprefix $(LIBC)/posix/, $(notdir $(LIB_C_POSIX_FILES:.c=.o)))

@@ -16,7 +16,7 @@ FIREWALL_NETWORK_IMAGES:= firewall_network_virt_rx.elf firewall_network_virt_tx.
 firewall_network/net_components/%.o: ${FIREWALL_COMPONENTS}/%.c
 	${CC} ${CFLAGS} -c -o $@ $<
 
-FIREWALL_NETWORK_COMPONENT_OBJ := $(addprefix firewall_network/net_components/, network_virt_tx.o network_virt_rx.o nat_module.o)
+FIREWALL_NETWORK_COMPONENT_OBJ := $(addprefix firewall_network/net_components/, firewall_network_virt_tx.o firewall_network_virt_rx.o nat_module.o)
 
 CHECK_FIREWALL_NETWORK_FLAGS_MD5:=.firewall_network_cflags-$(shell echo -- ${CFLAGS} ${CFLAGS_network} | shasum | sed 's/ *-//')
 

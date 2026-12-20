@@ -26,8 +26,6 @@
 
 #define FW_FILTER_NUM_ACTIONS 4
 
-#define FW_DEBUG_OUTPUT 1
-
 typedef struct fw_connection_resource {
     region_resource_t queue;
     uint16_t capacity;
@@ -39,12 +37,14 @@ typedef struct fw_data_connection_resource {
     device_region_resource_t data;
 } fw_data_connection_resource_t;
 
-/* NAT port table configuration (one per protocol per interface, used by both RX and TX virtualizers) */
+/* NAT port table configuration. There is one per protocol per interface. */
 typedef struct fw_nat_port_table_config {
+    uint16_t protocol;
     uint16_t base_port;
     uint16_t ports_capacity;
+    /* Initial NAT state. At run-time the state is stored in the port table. */
+    bool enabled;
     region_resource_t port_table;
-    uint8_t protocol;
 } fw_nat_port_table_config_t;
 
 typedef struct fw_net_virt_tx_config {
@@ -58,9 +58,6 @@ typedef struct fw_net_virt_tx_config {
     uint8_t num_free_clients;
     fw_nat_port_table_config_t nat_configs[FW_MAX_FILTERS];
     uint8_t num_nat_configs;
-    bool possible_to_enable_nat;
-    bool enabled;             /* build-time initial state */
-    uint16_t webserver_ch;   /* PPC channel from webserver for NAT enable/disable */
 } fw_net_virt_tx_config_t;
 
 typedef struct fw_net_virt_rx_config {
@@ -74,12 +71,10 @@ typedef struct fw_net_virt_rx_config {
     uint16_t active_client_subtypes[SDDF_NET_MAX_CLIENTS];
     fw_connection_resource_t free_clients[FW_MAX_FW_CLIENTS];
     uint8_t num_free_clients;
-    /* RX DMA region mapped rw so NAT can modify packet headers */
+    /* Rx DMA region mapped rw so NAT can modify packet headers */
     device_region_resource_t nat_dma_region;
     fw_nat_port_table_config_t nat_configs[FW_MAX_FILTERS];
     uint8_t num_nat_configs;
-    bool enabled;             /* build-time initial state */
-    uint16_t webserver_ch;   /* PPC channel from webserver for NAT enable/disable */
 } fw_net_virt_rx_config_t;
 
 typedef struct fw_arp_connection {
@@ -91,7 +86,7 @@ typedef struct fw_arp_connection {
 
 typedef struct fw_arp_requester_config {
     uint8_t interface;
-    uint8_t mac_addr[ETH_HWADDR_LEN];
+    uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
     fw_arp_connection_t arp_clients[FW_MAX_ARP_REQUESTER_CLIENTS];
     uint8_t num_arp_clients;
@@ -101,7 +96,7 @@ typedef struct fw_arp_requester_config {
 
 typedef struct fw_arp_responder_config {
     uint8_t interface;
-    uint8_t mac_addr[ETH_HWADDR_LEN];
+    uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
 } fw_arp_responder_config_t;
 
@@ -113,7 +108,7 @@ typedef struct fw_webserver_router_config {
 } fw_webserver_router_config_t;
 
 typedef struct fw_router_interface {
-    uint8_t mac_addr[ETH_HWADDR_LEN];
+    uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
     uint32_t subnet;
     fw_connection_resource_t rx_free;
@@ -139,7 +134,7 @@ typedef struct fw_router_config {
 
 typedef struct fw_icmp_module_interface_config {
     /* MAC address of interface */
-    uint8_t mac_addr[ETH_HWADDR_LEN];
+    uint8_t mac_addr[MAC802_BYTES];
     /* IP address of interface */
     uint32_t ip;
     fw_connection_resource_t filters[FW_MAX_FILTERS];
@@ -175,16 +170,18 @@ typedef struct fw_filter_config {
 } fw_filter_config_t;
 
 typedef struct fw_webserver_interface_config {
-    uint8_t mac_addr[ETH_HWADDR_LEN];
+    uint8_t mac_addr[MAC802_BYTES];
     uint32_t ip;
     char name[FW_MAX_INTERFACE_NAME_LEN + 1];
     fw_webserver_filter_config_t filters[FW_MAX_FILTERS];
     uint8_t num_filters;
     region_resource_t data;
     fw_connection_resource_t rx_free;
+    /* Port tables are mapped read only, so NAT state can be read directly */
     fw_nat_port_table_config_t nat_configs[FW_MAX_FILTERS];
     uint8_t num_nat_configs;
-    bool possible_to_enable_nat;
+    /* Channel to the Tx virtualiser, used to enable/disable NAT */
+    uint8_t nat_ch;
 } fw_webserver_interface_config_t;
 
 typedef struct fw_webserver_config {

@@ -2,214 +2,213 @@
  * Copyright 2026, UNSW
  * SPDX-License-Identifier: BSD-2-Clause
  */
-#include "microkit.h"
+
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 #include <os/sddf.h>
 #include <sddf/util/util.h>
 #include <sddf/util/printf.h>
 #include <lions/firewall/nat_module.h>
 #include <lions/firewall/ip.h>
+#include <lions/firewall/tcp.h>
+#include <lions/firewall/udp.h>
 #include <lions/firewall/checksum.h>
 #include <lions/firewall/common.h>
 
-/**
- * Initialise the NAT module
- */
-fw_nat_err_t nat_module_init(nat_module_t *nat,
-                    uint8_t interface,
-                    uint8_t protocol,
-                    fw_nat_port_table_config_t *config,
-                    fw_nat_port_table_t *port_table,
-                    uint32_t interface_ip,
-                    size_t src_port_off,
-                    size_t dst_port_off,
-                    size_t check_off,
-                    bool check_enabled)
+const char *fw_nat_err_str[] = { "Ok.",
+                                 "No free ephemeral ports.",
+                                 "No port table for protocol." };
+
+void nat_port_table_init(fw_nat_port_table_t *table, uint16_t base_port, uint16_t capacity, bool enabled)
 {
-    if (!nat || !config || !port_table)
-    {
-        return NAT_ERR_FAILURE;
+    table->enabled = enabled;
+    table->size = 0;
+    table->largest_index = 0;
+    table->base_port = base_port;
+    table->capacity = capacity;
+
+    /* Every entry starts on the free list. Adding them from the back leaves
+    the list in order, starting at entry 0. */
+    table->free_head = NULL;
+    for (int i = capacity - 1; i >= 0; i--) {
+        table->mappings[i].is_valid = false;
+        table->mappings[i].next_free = table->free_head;
+        table->free_head = &table->mappings[i];
+    }
+}
+
+fw_nat_err_t fw_nat_find_ephemeral_port(fw_nat_port_table_t *table,
+                                        uint32_t src_ip,
+                                        uint16_t src_port,
+                                        uint64_t now,
+                                        uint16_t *port)
+{
+    /* Search for an existing mapping. Entries are not necessarily contiguous. */
+    for (uint16_t i = 0; i < table->largest_index; i++) {
+        fw_nat_port_mapping_t *mapping = &table->mappings[i];
+        if (mapping->is_valid && mapping->src_ip == src_ip && mapping->src_port == src_port) {
+            mapping->last_used_ts = now;
+            *port = htons(table->base_port + i);
+            return NAT_ERR_OKAY;
+        }
     }
 
-    nat->protocol = protocol;
-    nat->port_table = port_table;
-    nat->interface_ip = interface_ip;
-    nat->src_port_off = src_port_off; // maybe build time in the future.
-    nat->dst_port_off = dst_port_off; // maybe build time in the future.
-    nat->check_off = check_off;
-    nat->check_enabled = check_enabled;
-
-    if (FW_DEBUG_OUTPUT)
-    {
-        sddf_printf("%s%s NAT Module: initialized, base port = %u, capacity = %u\n",
-                    "iface",
-                    "protocol",
-                    config->base_port,
-                    config->ports_capacity);
+    /* Take an entry from the free list */
+    fw_nat_port_mapping_t *mapping = table->free_head;
+    if (mapping == NULL) {
+        return NAT_ERR_PORT_EXHAUSTED;
     }
+    table->free_head = mapping->next_free;
+    table->size++;
+
+    mapping->src_ip = src_ip;
+    mapping->src_port = src_port;
+    mapping->last_used_ts = now;
+    mapping->is_valid = true;
+
+    uint16_t index = mapping - table->mappings;
+    if (index >= table->largest_index) {
+        table->largest_index = index + 1;
+    }
+
+    *port = htons(table->base_port + index);
+    return NAT_ERR_OKAY;
+}
+
+void fw_nat_free_ephemeral_port(fw_nat_port_table_t *table, uint16_t port)
+{
+    fw_nat_port_mapping_t *mapping = &table->mappings[port - table->base_port];
+
+    mapping->is_valid = false;
+    mapping->next_free = table->free_head;
+    table->free_head = mapping;
+    table->size--;
+}
+
+void fw_nat_free_expired_mappings(fw_nat_port_table_t *table, uint64_t timeout, uint64_t now)
+{
+    for (uint16_t i = 0; i < table->largest_index; i++) {
+        fw_nat_port_mapping_t *mapping = &table->mappings[i];
+        if (mapping->is_valid && mapping->last_used_ts + timeout <= now) {
+            fw_nat_free_ephemeral_port(table, table->base_port + i);
+        }
+    }
+}
+
+uint8_t nat_modules_init(nat_module_t *modules,
+                         fw_nat_port_table_config_t *configs,
+                         uint8_t num_configs,
+                         uint32_t interface_ip,
+                         bool init_tables)
+{
+    uint8_t num_modules = 0;
+    for (uint8_t i = 0; i < num_configs; i++) {
+        nat_module_t *nat = &modules[num_modules];
+
+        if (configs[i].protocol == IPV4_PROTO_TCP) {
+            nat->src_port_off = offsetof(tcp_hdr_t, src_port);
+            nat->dst_port_off = offsetof(tcp_hdr_t, dst_port);
+            nat->check_off = offsetof(tcp_hdr_t, check);
+        } else if (configs[i].protocol == IPV4_PROTO_UDP) {
+            nat->src_port_off = offsetof(udp_hdr_t, src_port);
+            nat->dst_port_off = offsetof(udp_hdr_t, dst_port);
+            nat->check_off = offsetof(udp_hdr_t, check);
+        } else {
+            continue;
+        }
+
+        nat->protocol = configs[i].protocol;
+        nat->port_table = (fw_nat_port_table_t *)configs[i].port_table.vaddr;
+        nat->interface_ip = interface_ip;
+
+        if (init_tables) {
+            nat_port_table_init(nat->port_table, configs[i].base_port, configs[i].ports_capacity,
+                                configs[i].enabled);
+        }
+        num_modules++;
+    }
+
+    return num_modules;
+}
+
+nat_module_t *nat_find_module(nat_module_t *modules, uint8_t num_modules, uint16_t protocol)
+{
+    for (uint8_t i = 0; i < num_modules; i++) {
+        if (modules[i].protocol == protocol) {
+            return &modules[i];
+        }
+    }
+    return NULL;
+}
+
+/* Recalculate the checksums after the IP address or port has been changed */
+static void nat_update_checksums(nat_module_t *nat, ipv4_hdr_t *ip_hdr, char *transport_hdr)
+{
+    uint16_t *check = (uint16_t *)(transport_hdr + nat->check_off);
+    *check = 0;
+    *check = calculate_transport_checksum(transport_hdr, htons(ip_hdr->tot_len) - ipv4_header_length(ip_hdr),
+                                          nat->protocol, ip_hdr->src_ip, ip_hdr->dst_ip);
+
+    ip_hdr->check = 0;
+    ip_hdr->check = fw_internet_checksum(ip_hdr, ipv4_header_length(ip_hdr));
+}
+
+fw_nat_err_t nat_module_snat(nat_module_t *nat, uintptr_t pkt_vaddr)
+{
+    ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(pkt_vaddr + IPV4_HDR_OFFSET);
+    char *transport_hdr = (char *)(pkt_vaddr + transport_layer_offset(ip_hdr));
+    uint16_t *src_port = (uint16_t *)(transport_hdr + nat->src_port_off);
+
+    /* TODO: use the timer for this */
+    uint64_t now = 0;
+
+    uint16_t ephemeral_port;
+    fw_nat_err_t err = fw_nat_find_ephemeral_port(nat->port_table, ip_hdr->src_ip, *src_port, now, &ephemeral_port);
+    if (err != NAT_ERR_OKAY) {
+        return err;
+    }
+
+    LOG_FIREWALL("NAT", "SNAT %s:%u -> %s:%u\n", ipaddr_to_string(ip_hdr->src_ip, ip_addr_buf0), htons(*src_port),
+                 ipaddr_to_string(nat->interface_ip, ip_addr_buf1), htons(ephemeral_port));
+
+    ip_hdr->src_ip = nat->interface_ip;
+    *src_port = ephemeral_port;
+    nat_update_checksums(nat, ip_hdr, transport_hdr);
 
     return NAT_ERR_OKAY;
 }
 
-/**
- * Translate a packet using NAT
- */
-fw_nat_err_t nat_module_translate(nat_module_t *nat,
-                         uintptr_t pkt_vaddr,
-                         net_buff_desc_t *buffer,
-                         bool do_dnat)
+void nat_module_dnat(nat_module_t *nat, uintptr_t pkt_vaddr)
 {
-    if (!nat || !pkt_vaddr)
-    {
-        return NAT_ERR_INVALID_PACKET;
-    }
-
-    /* Extract IP header */
     ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(pkt_vaddr + IPV4_HDR_OFFSET);
-    if (!ip_hdr)
-    {
-        return NAT_ERR_INVALID_PACKET;
+
+    /* Only packets addressed to the interface can be replies to translated packets */
+    if (ip_hdr->dst_ip != nat->interface_ip) {
+        return;
     }
 
-    /* Extract transport header */
     char *transport_hdr = (char *)(pkt_vaddr + transport_layer_offset(ip_hdr));
-
-    /* Get pointers to port fields */
-    uint16_t *src_port = (uint16_t *)(transport_hdr + nat->src_port_off);
     uint16_t *dst_port = (uint16_t *)(transport_hdr + nat->dst_port_off);
-    uint16_t *check = (uint16_t *)(transport_hdr + nat->check_off);
 
-    /* TODO */
-    uint64_t now = 0;
-
-    bool checksum_dirty = false;
-    bool dnat_done = false;
-
-    /* Log packet before translation */
-    if (FW_DEBUG_OUTPUT)
-    {
-        sddf_printf("%s%s NAT Module: before translation:\n",
-                    "iface",
-                    "protocol");
-        sddf_printf("%s%s NAT Module:   src = %s:%u\n",
-                    "iface",
-                    "protocol",
-                    ipaddr_to_string(ip_hdr->src_ip, ip_addr_buf0),
-                    htons(*src_port));
-        sddf_printf("%s%s NAT Module:   dst = %s:%u\n",
-                    "iface",
-                    "protocol",
-                    ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0),
-                    htons(*dst_port));
+    fw_nat_port_table_t *table = nat->port_table;
+    uint16_t port = htons(*dst_port);
+    if (port < table->base_port || port >= table->base_port + table->capacity) {
+        return;
     }
 
-    /* DNAT: returning traffic arrives on the external interface addressed to iface_ip:ephemeral_port;
-     * reverse-map destination back to the original internal host. */
-    if (do_dnat && nat->port_table->nat_enabled)
-    {
-        if (ip_hdr->dst_ip == nat->interface_ip)
-        {
-            uint16_t dst_port_host = htons(*dst_port);
-
-            if (dst_port_host >= nat->config->base_port &&
-                dst_port_host < nat->config->base_port + nat->port_table->largest_index)
-            {
-                uint16_t table_index = dst_port_host - nat->config->base_port;
-                fw_nat_port_mapping_t *mapping = &nat->port_table->mappings[table_index];
-
-                if (mapping->is_valid)
-                {
-                    if (FW_DEBUG_OUTPUT)
-                    {
-                        sddf_printf("%s%s NAT Module: returning traffic detected (DNAT)\n",
-                                    "iface",
-                                    "protocol");
-                    }
-
-                    mapping->last_used_ts = now;
-
-                    *dst_port = mapping->src_port;
-                    ip_hdr->dst_ip = mapping->src_ip;
-                    ip_hdr->check = 0;
-
-                    checksum_dirty = true;
-                    dnat_done = true;
-                }
-            }
-        }
+    fw_nat_port_mapping_t *mapping = &table->mappings[port - table->base_port];
+    if (!mapping->is_valid) {
+        return;
     }
 
-    /* SNAT: outbound traffic leaving the internal network; rewrite source to iface_ip:ephemeral_port
-     * and record the mapping so returning traffic can be DNAT-ed back. */
-    if (!dnat_done && nat->port_table->nat_enabled && ip_hdr->dst_ip != nat->interface_ip)
-    {
-        uint16_t ephemeral_port = fw_nat_find_ephemeral_port(
-            *nat->config,
-            nat->port_table,
-            ip_hdr->src_ip,
-            *src_port,
-            now);
+    /* The Rx virtualiser only has read access to the port table, so DNAT does
+    not update last_used_ts. Only outgoing packets keep a mapping alive. */
 
-        if (ephemeral_port)
-        {
-            ip_hdr->src_ip = nat->interface_ip;
-            *src_port = ephemeral_port;
-            ip_hdr->check = 0;
+    LOG_FIREWALL("NAT", "DNAT %s:%u -> %s:%u\n", ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0), port,
+                 ipaddr_to_string(mapping->src_ip, ip_addr_buf1), htons(mapping->src_port));
 
-            checksum_dirty = true;
-
-            if (FW_DEBUG_OUTPUT)
-            {
-                sddf_printf("%s%s NAT Module: SNAT translated to %s:%u\n",
-                            "iface",
-                            "protocol",
-                            ipaddr_to_string(nat->interface_ip, ip_addr_buf0),
-                            htons(*src_port));
-            }
-        }
-        else
-        {
-            sddf_printf("%s%s NAT Module: ERROR: ephemeral ports exhausted!\n",
-                        "iface",
-                        "protocol");
-            return NAT_ERR_PORT_EXHAUSTED;
-        }
-    }
-
-    /* Recalculate checksum if headers were modified */
-    if (checksum_dirty && nat->check_enabled)
-    {
-        *check = 0;
-        *check = calculate_transport_checksum(
-            transport_hdr,
-            htons(ip_hdr->tot_len) - ipv4_header_length(ip_hdr),
-            nat->protocol,
-            ip_hdr->src_ip,
-            ip_hdr->dst_ip);
-
-        ip_hdr->check = 0;
-        uint8_t ihl_bytes = ip_hdr->ihl * 4;
-        ip_hdr->check = fw_internet_checksum(ip_hdr, ihl_bytes);
-    }
-
-    /* Log packet after translation */
-    if (FW_DEBUG_OUTPUT)
-    {
-        sddf_printf("%s%s NAT Module: after translation:\n",
-                    "iface",
-                    "protocol");
-        sddf_printf("%s%s NAT Module:   src = %s:%u\n",
-                    "iface",
-                    "protocol",
-                    ipaddr_to_string(ip_hdr->src_ip, ip_addr_buf0),
-                    htons(*src_port));
-        sddf_printf("%s%s NAT Module:   dst = %s:%u\n",
-                    "iface",
-                    "protocol",
-                    ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0),
-                    htons(*dst_port));
-    }
-
-    return NAT_ERR_OKAY;
+    ip_hdr->dst_ip = mapping->src_ip;
+    *dst_port = mapping->src_port;
+    nat_update_checksums(nat, ip_hdr, transport_hdr);
 }

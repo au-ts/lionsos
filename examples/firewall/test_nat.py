@@ -1,14 +1,13 @@
 # Copyright 2026, UNSW
 # SPDX-License-Identifier: BSD-2-Clause
-import argparse
-import socket
-import threading
-
 """
 Script that listens for TCP/UDP packets and prints source IP and port.
 Optionally accepts an expected IP to test against.
 Use -m/--multi for concurrent TCP connections.
 """
+import argparse
+import socket
+import threading
 
 parser = argparse.ArgumentParser()
 
@@ -24,11 +23,9 @@ multi = args.multi
 
 
 def print_status(addr: tuple[str, int], expected_ip: str, data: bytes):
-    status = (
-        ("| PASS" if addr[0] == expected_ip else "| FAIL")
-        if expected_ip is not None
-        else ""
-    )
+    status = ""
+    if expected_ip is not None:
+        status = "| PASS" if addr[0] == expected_ip else "| FAIL"
 
     print(f"[{addr[0]}:{addr[1]}{status}] {data}", flush=True)
 
@@ -65,11 +62,4 @@ with socket.socket(
             t.start()
         else:
             conn, addr = s.accept()
-            with conn:
-                print(f"Connection established from {addr[0]}:{addr[1]}", flush=True)
-                while True:
-                    data = conn.recv(1024)
-                    if not data:
-                        break
-                    print_status(addr, expected_ip, data)
-                    conn.sendall(b"return traffic\n")
+            handle_tcp_conn(conn, addr)

@@ -14,8 +14,6 @@
 #include <lions/firewall/config.h>
 #include <lions/firewall/ethernet.h>
 #include <lions/firewall/ip.h>
-#include <lions/firewall/tcp.h>
-#include <lions/firewall/udp.h>
 #include <lions/firewall/queue.h>
 #include <lions/firewall/nat_module.h>
 #include <lions/firewall/nat_protocol.h>
@@ -28,17 +26,26 @@ net_queue_handle_t tx_queue_clients[SDDF_NET_MAX_CLIENTS];
 
 fw_queue_t fw_free_clients[FW_MAX_FW_CLIENTS];
 fw_queue_t fw_active_clients[FW_MAX_FW_CLIENTS];
-bool nat_enabled;
+
 nat_module_t nat_modules[FW_MAX_FILTERS];
 uint8_t num_nat_modules;
 
+uint32_t num_queued_to_driver;
+
+/* Alternate which client group goes first each pass*/
+bool net_clients_go_first = true;
+
+static inline bool driver_queue_has_space(void)
+{
+    return num_queued_to_driver < tx_queue_drv.capacity;
+}
+
 static int extract_offset_net_client(uintptr_t *phys)
 {
-    for (int client = 0; client < config.num_clients; client++)
-    {
-        if (*phys >= config.clients[client].data.io_addr && *phys < config.clients[client].data.io_addr + tx_queue_clients[client].capacity * NET_BUFFER_SIZE)
-        {
-            *phys = *phys - config.clients[client].data.io_addr;
+    for (int client = 0; client < config.num_clients; client++) {
+        if (*phys >= config.clients[client].regions[0].data.io_addr
+            && *phys < config.clients[client].regions[0].data.io_addr + tx_queue_clients[client].capacity * NET_BUFFER_SIZE) {
+            *phys = *phys - config.clients[client].regions[0].data.io_addr;
             return client;
         }
     }
@@ -47,10 +54,10 @@ static int extract_offset_net_client(uintptr_t *phys)
 
 static int extract_offset_fw_client(uintptr_t *phys)
 {
-    for (int client = 0; client < fw_config.num_free_clients; client++)
-    {
-        if (*phys >= fw_config.free_clients[client].data.io_addr && *phys < fw_config.free_clients[client].data.io_addr + fw_free_clients[client].capacity * NET_BUFFER_SIZE)
-        {
+    for (int client = 0; client < fw_config.num_free_clients; client++) {
+        if (*phys >= fw_config.free_clients[client].data.io_addr
+            && *phys
+                   < fw_config.free_clients[client].data.io_addr + fw_free_clients[client].capacity * NET_BUFFER_SIZE) {
             *phys = *phys - fw_config.free_clients[client].data.io_addr;
             return client;
         }
@@ -58,131 +65,168 @@ static int extract_offset_fw_client(uintptr_t *phys)
     return -1;
 }
 
+/* Source NAT an IPv4 packet if NAT is enabled for its protocol */
+static fw_nat_err_t snat_packet(uintptr_t pkt_vaddr)
+{
+    if (htons(((eth_hdr_t *)pkt_vaddr)->ethtype) != ETH_TYPE_IP) {
+        return NAT_ERR_OKAY;
+    }
+
+    ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(pkt_vaddr + IPV4_HDR_OFFSET);
+    nat_module_t *nat = nat_find_module(nat_modules, num_nat_modules, ip_hdr->protocol);
+    if (nat == NULL || !nat->port_table->enabled) {
+        return NAT_ERR_OKAY;
+    }
+
+    fw_nat_err_t err = nat_module_snat(nat, pkt_vaddr);
+    if (err != NAT_ERR_OKAY) {
+        sddf_dprintf("VIRT TX LOG, Interface %u: SNAT failed for protocol %u, dropping packet: %s\n",
+                     fw_config.interface, ip_hdr->protocol, fw_nat_err_str[err]);
+    }
+    return err;
+}
+
+/* Forwards one buffer for this client, if it has one. The caller must have
+already checked driver_queue_has_space(). */
+static bool tx_provide_net_client(uint32_t client)
+{
+    if (net_queue_empty_active(&tx_queue_clients[client])) {
+        return false;
+    }
+
+    net_buff_desc_t buffer;
+    int err = net_dequeue_active(&tx_queue_clients[client], &buffer);
+    assert(!err);
+
+    if (buffer.io_or_offset % NET_BUFFER_SIZE
+        || buffer.io_or_offset >= NET_BUFFER_SIZE * tx_queue_clients[client].capacity) {
+        sddf_dprintf("VIRT TX LOG, Interface %u: Client provided offset %lx which is not buffer aligned or "
+                     "outside of buffer region\n",
+                     fw_config.interface, buffer.io_or_offset);
+        err = net_enqueue_free(&tx_queue_clients[client], buffer);
+        assert(!err);
+        return false;
+    }
+
+    uintptr_t buffer_vaddr = buffer.io_or_offset + (uintptr_t)config.clients[client].regions[0].data.region.vaddr;
+    cache_clean(buffer_vaddr, buffer_vaddr + buffer.len);
+    buffer.io_or_offset = buffer.io_or_offset + config.clients[client].regions[0].data.io_addr;
+
+    err = net_enqueue_active(&tx_queue_drv, buffer);
+    assert(!err);
+    num_queued_to_driver++;
+    return true;
+}
+
+static bool tx_provide_fw_client(uint32_t client)
+{
+    if (fw_queue_empty(&fw_active_clients[client])) {
+        return false;
+    }
+
+    fw_buff_desc_t buffer;
+    int err = fw_dequeue(&fw_active_clients[client], &buffer);
+    assert(!err);
+
+    assert(buffer.offset % NET_BUFFER_SIZE == 0
+           && buffer.offset < NET_BUFFER_SIZE * fw_active_clients[client].capacity);
+    assert(buffer.interface < fw_config.num_data_regions);
+
+    uintptr_t buffer_vaddr = buffer.offset + (uintptr_t)fw_config.data_regions[buffer.interface].region.vaddr;
+    uintptr_t io_addr = buffer.offset + fw_config.data_regions[buffer.interface].io_addr;
+
+    /* Only packets forwarded by the router are translated. Packets made by
+    the firewall itself already have the interface IP as their source. */
+    if (snat_packet(buffer_vaddr) != NAT_ERR_OKAY) {
+        /* Return the buffer to the component that owns it */
+        net_buff_desc_t free_buffer = { .io_or_offset = io_addr, .len = buffer.len };
+        int free_client = extract_offset_fw_client(&free_buffer.io_or_offset);
+        assert(free_client >= 0);
+        err = fw_enqueue(&fw_free_clients[free_client], &free_buffer);
+        assert(!err);
+        microkit_notify(fw_config.free_clients[free_client].conn.ch);
+        return false;
+    }
+
+    cache_clean(buffer_vaddr, buffer_vaddr + buffer.len);
+
+    net_buff_desc_t net_buffer = { .io_or_offset = io_addr, .len = buffer.len };
+    err = net_enqueue_active(&tx_queue_drv, net_buffer);
+    assert(!err);
+    num_queued_to_driver++;
+    return true;
+}
+
+/* Next client to serve in each group */
+static uint32_t net_client_cursor;
+static uint32_t fw_client_cursor;
+
+/* One buffer per net client, starting from net_client_cursor. */
+static bool tx_provide_net_clients_pass(void)
+{
+    bool enqueued = false;
+    for (uint32_t i = 0; i < config.num_clients && driver_queue_has_space(); i++) {
+        enqueued |= tx_provide_net_client(net_client_cursor);
+        net_client_cursor = (net_client_cursor + 1) % config.num_clients;
+    }
+    return enqueued;
+}
+
+static bool tx_provide_fw_clients_pass(void)
+{
+    bool enqueued = false;
+    for (uint32_t i = 0; i < fw_config.num_active_clients && driver_queue_has_space(); i++) {
+        enqueued |= tx_provide_fw_client(fw_client_cursor);
+        fw_client_cursor = (fw_client_cursor + 1) % fw_config.num_active_clients;
+    }
+    return enqueued;
+}
+
+static bool clients_have_buffers(void)
+{
+    for (uint32_t client = 0; client < config.num_clients; client++) {
+        if (!net_queue_empty_active(&tx_queue_clients[client])) {
+            return true;
+        }
+    }
+
+    for (uint32_t client = 0; client < fw_config.num_active_clients; client++) {
+        if (!fw_queue_empty(&fw_active_clients[client])) {
+            return true;
+        }
+    }
+
+    return false;
+}
+
 static void tx_provide(void)
 {
     bool enqueued = false;
-    for (int client = 0; client < config.num_clients; client++)
-    {
-        bool reprocess = true;
-        while (reprocess)
-        {
-            while (!net_queue_empty_active(&tx_queue_clients[client]))
-            {
-                net_buff_desc_t buffer;
-                int err = net_dequeue_active(&tx_queue_clients[client], &buffer);
-                assert(!err);
+    bool reprocess = true;
 
-                if (buffer.io_or_offset % NET_BUFFER_SIZE || buffer.io_or_offset >= NET_BUFFER_SIZE * tx_queue_clients[client].capacity)
-                {
-                    sddf_dprintf("VIRT TX LOG, Interface %u: Client provided offset %lx which is not buffer aligned or "
-                                 "outside of buffer region\n",
-                                 fw_config.interface, buffer.io_or_offset);
-                    err = net_enqueue_free(&tx_queue_clients[client], buffer);
-                    assert(!err);
-                    continue;
-                }
-
-                uintptr_t buffer_vaddr = buffer.io_or_offset + (uintptr_t)config.clients[client].data.region.vaddr;
-
-                /* Apply SNAT if enabled */
-                if (nat_enabled)
-                {
-                    uint16_t ethtype = htons(((eth_hdr_t *)buffer_vaddr)->ethtype);
-                    if (ethtype == ETH_TYPE_IP)
-                    {
-                        ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(buffer_vaddr + IPV4_HDR_OFFSET);
-                        fw_nat_err_t nat_result = NAT_ERR_UNSUPPORTED;
-                        for (int j = 0; j < num_nat_modules; j++) {
-                            if (nat_modules[j].protocol == ip_hdr->protocol)
-                            {
-                                nat_result = nat_module_translate(&nat_modules[j], buffer_vaddr, &buffer, false);
-                                break;
-                            }
-                        }
-
-                        /* Drop packet if NAT translation fails */
-                        if (nat_result != NAT_ERR_OKAY)
-                        {
-                            sddf_dprintf("VIRT TX LOG, Interface %u: SNAT translation failed for protocol %u, dropping packet\n",
-                                         fw_config.interface, ip_hdr->protocol);
-                            err = net_enqueue_free(&tx_queue_clients[client], buffer);
-                            assert(!err);
-                            continue;
-                        }
-                    }
-                }
-
-                cache_clean(buffer_vaddr, buffer_vaddr + buffer.len);
-                buffer.io_or_offset = buffer.io_or_offset + config.clients[client].data.io_addr;
-
-                err = net_enqueue_active(&tx_queue_drv, buffer);
-                assert(!err);
-                enqueued = true;
+    while (reprocess) {
+        while (driver_queue_has_space() && clients_have_buffers()) {
+            if (net_clients_go_first) {
+                enqueued |= tx_provide_net_clients_pass();
+                enqueued |= tx_provide_fw_clients_pass();
+            } else {
+                enqueued |= tx_provide_fw_clients_pass();
+                enqueued |= tx_provide_net_clients_pass();
             }
+            net_clients_go_first = !net_clients_go_first;
+        }
 
+        reprocess = false;
+        for (int client = 0; client < config.num_clients; client++) {
             net_request_signal_active(&tx_queue_clients[client]);
-            reprocess = false;
-
-            if (!net_queue_empty_active(&tx_queue_clients[client]))
-            {
+            if (driver_queue_has_space() && !net_queue_empty_active(&tx_queue_clients[client])) {
                 net_cancel_signal_active(&tx_queue_clients[client]);
                 reprocess = true;
             }
         }
     }
 
-    for (int client = 0; client < fw_config.num_active_clients; client++)
-    {
-        while (!fw_queue_empty(&fw_active_clients[client]))
-        {
-            fw_buff_desc_t buffer;
-            int err = fw_dequeue(&fw_active_clients[client], &buffer);
-            assert(!err);
-
-            assert(buffer.offset % NET_BUFFER_SIZE == 0 && buffer.offset < NET_BUFFER_SIZE * fw_active_clients[client].capacity);
-            assert(buffer.interface < fw_config.num_data_regions);
-
-            uintptr_t buffer_vaddr = buffer.offset + (uintptr_t)fw_config.data_regions[buffer.interface].region.vaddr;
-
-            /* Apply SNAT if enabled */
-            if (fw_config.num_nat_configs > 0)
-            {
-                uint16_t ethtype = htons(((eth_hdr_t *)buffer_vaddr)->ethtype);
-                if (ethtype == ETH_TYPE_IP)
-                {
-                    ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(buffer_vaddr + IPV4_HDR_OFFSET);
-                    fw_nat_err_t nat_result = NAT_ERR_OKAY;
-                    for (int j = 0; j < num_nat_modules; j++)
-                    {
-                        if (nat_modules[j].protocol == ip_hdr->protocol)
-                        {
-                            nat_result = nat_module_translate(&nat_modules[j], buffer_vaddr, (net_buff_desc_t *)&buffer, false);
-                            break;
-                        }
-                    }
-
-                    /* Drop packet if NAT translation fails */
-                    if (nat_result != NAT_ERR_OKAY)
-                    {
-                        sddf_dprintf("VIRT TX LOG, Interface %u: SNAT translation failed for protocol %u, dropping packet\n",
-                                     fw_config.interface, ip_hdr->protocol);
-                        continue;
-                    }
-                }
-            }
-
-            cache_clean(buffer_vaddr, buffer_vaddr + buffer.len);
-            uintptr_t io_addr = buffer.offset + fw_config.data_regions[buffer.interface].io_addr;
-
-            net_buff_desc_t net_buffer = {.io_or_offset = io_addr, .len = buffer.len};
-            err = net_enqueue_active(&tx_queue_drv, net_buffer);
-            assert(!err);
-            enqueued = true;
-        }
-    }
-
-    if (enqueued && net_require_signal_active(&tx_queue_drv))
-    {
+    if (enqueued && net_require_signal_active(&tx_queue_drv)) {
         net_cancel_signal_active(&tx_queue_drv);
         microkit_deferred_notify(config.driver.id);
     }
@@ -191,19 +235,18 @@ static void tx_provide(void)
 static void tx_return(void)
 {
     bool reprocess = true;
-    bool notify_net_clients[SDDF_NET_MAX_CLIENTS] = {false};
-    bool notify_fw_clients[SDDF_NET_MAX_CLIENTS] = {false};
-    while (reprocess)
-    {
-        while (!net_queue_empty_free(&tx_queue_drv))
-        {
+    bool notify_net_clients[SDDF_NET_MAX_CLIENTS] = { false };
+    bool notify_fw_clients[SDDF_NET_MAX_CLIENTS] = { false };
+    while (reprocess) {
+        while (!net_queue_empty_free(&tx_queue_drv)) {
             net_buff_desc_t buffer;
             int err = net_dequeue_free(&tx_queue_drv, &buffer);
             assert(!err);
+            assert(num_queued_to_driver > 0);
+            num_queued_to_driver--;
 
             int client = extract_offset_net_client(&buffer.io_or_offset);
-            if (client >= 0)
-            {
+            if (client >= 0) {
                 err = net_enqueue_free(&tx_queue_clients[client], buffer);
                 assert(!err);
                 notify_net_clients[client] = true;
@@ -220,26 +263,21 @@ static void tx_return(void)
         net_request_signal_free(&tx_queue_drv);
         reprocess = false;
 
-        if (!net_queue_empty_free(&tx_queue_drv))
-        {
+        if (!net_queue_empty_free(&tx_queue_drv)) {
             net_cancel_signal_free(&tx_queue_drv);
             reprocess = true;
         }
     }
 
-    for (int client = 0; client < config.num_clients; client++)
-    {
-        if (notify_net_clients[client] && net_require_signal_free(&tx_queue_clients[client]))
-        {
+    for (int client = 0; client < config.num_clients; client++) {
+        if (notify_net_clients[client] && net_require_signal_free(&tx_queue_clients[client])) {
             net_cancel_signal_free(&tx_queue_clients[client]);
             microkit_notify(config.clients[client].conn.id);
         }
     }
 
-    for (int client = 0; client < fw_config.num_free_clients; client++)
-    {
-        if (notify_fw_clients[client])
-        {
+    for (int client = 0; client < fw_config.num_free_clients; client++) {
+        if (notify_fw_clients[client]) {
             microkit_notify(fw_config.free_clients[client].conn.ch);
         }
     }
@@ -247,35 +285,27 @@ static void tx_return(void)
 
 microkit_msginfo protected(microkit_channel ch, microkit_msginfo msginfo)
 {
-    switch (microkit_msginfo_get_label(msginfo))
-    {
-    case NAT_SET_ENABLED:
-    {
-        bool enabled = (bool)microkit_mr_get(NAT_SET_ENABLED_ARG_ENABLED);
-        for (int i = 0; i < fw_config.num_nat_configs; i++)
-        {
-            if (fw_config.nat_configs[i].webserver_ch == ch)
-            {
-                for (int j = 0; j < num_nat_modules; j++)
-                {
-                    if (nat_modules[j].protocol == fw_config.nat_configs[i].protocol)
-                    {
-                        nat_modules[j].port_table->nat_enabled = enabled;
-                        break;
-                    }
-                }
-                microkit_mr_set(NAT_RET_ERR, NAT_ERR_OKAY);
-                return microkit_msginfo_new(0, 1);
-            }
+    switch (microkit_msginfo_get_label(msginfo)) {
+    case NAT_SET_ENABLED: {
+        uint16_t protocol = microkit_mr_get(NAT_SET_ENABLED_ARG_PROTOCOL);
+        nat_module_t *nat = nat_find_module(nat_modules, num_nat_modules, protocol);
+        if (nat == NULL) {
+            microkit_mr_set(NAT_RET_ERR, NAT_ERR_INVALID_PROTOCOL);
+            return microkit_msginfo_new(0, 1);
         }
-        microkit_mr_set(NAT_RET_ERR, NAT_ERR_FAILURE);
+
+        nat->port_table->enabled = microkit_mr_get(NAT_SET_ENABLED_ARG_ENABLED);
+        sddf_dprintf("VIRT TX LOG, Interface %u: NAT %s for protocol %u\n", fw_config.interface,
+                     nat->port_table->enabled ? "enabled" : "disabled", protocol);
+        microkit_mr_set(NAT_RET_ERR, NAT_ERR_OKAY);
         return microkit_msginfo_new(0, 1);
     }
     default:
-        sddf_dprintf("TX VIRT %u: unknown PPC label %lu on channel %u\n",
-                     fw_config.interface, microkit_msginfo_get_label(msginfo), ch);
+        sddf_dprintf("VIRT TX LOG, Interface %u: Unknown request %lu on channel %u\n", fw_config.interface,
+                     microkit_msginfo_get_label(msginfo), ch);
         break;
     }
+
     return microkit_msginfo_new(0, 0);
 }
 
@@ -293,69 +323,25 @@ void init(void)
     net_queue_init(&tx_queue_drv, config.driver.free_queue.vaddr, config.driver.active_queue.vaddr,
                    config.driver.num_buffers);
 
-    for (int i = 0; i < config.num_clients; i++)
-    {
+    for (int i = 0; i < config.num_clients; i++) {
         net_queue_init(&tx_queue_clients[i], config.clients[i].conn.free_queue.vaddr,
                        config.clients[i].conn.active_queue.vaddr, config.clients[i].conn.num_buffers);
     }
 
     /* Set up firewall queues */
-    for (int i = 0; i < fw_config.num_active_clients; i++)
-    {
+    for (int i = 0; i < fw_config.num_active_clients; i++) {
         fw_queue_init(&fw_active_clients[i], fw_config.active_clients[i].queue.vaddr, sizeof(fw_buff_desc_t),
                       fw_config.active_clients[i].capacity);
     }
 
-    for (int i = 0; i < fw_config.num_free_clients; i++)
-    {
+    for (int i = 0; i < fw_config.num_free_clients; i++) {
         fw_queue_init(&fw_free_clients[i], fw_config.free_clients[i].conn.queue.vaddr, sizeof(net_buff_desc_t),
                       fw_config.free_clients[i].conn.capacity);
     }
 
-    /* Initialise NAT modules */
-    num_nat_modules = 0;
-    for (int i = 0; i < fw_config.num_nat_configs; i++)
-    {
-        fw_nat_port_table_config_t *nat_cfg = &fw_config.nat_configs[i];
-        fw_nat_port_table_t *port_table = (fw_nat_port_table_t *)nat_cfg->port_table.vaddr;
-
-        size_t src_port_off, dst_port_off, check_off;
-        bool check_enabled;
-
-        if (nat_cfg->protocol == IPV4_PROTO_TCP)
-        {
-            src_port_off = offsetof(tcp_hdr_t, src_port);
-            dst_port_off = offsetof(tcp_hdr_t, dst_port);
-            check_off = offsetof(tcp_hdr_t, check);
-            check_enabled = true;
-        }
-        else if (nat_cfg->protocol == IPV4_PROTO_UDP)
-        {
-            src_port_off = offsetof(udp_hdr_t, src_port);
-            dst_port_off = offsetof(udp_hdr_t, dst_port);
-            check_off = offsetof(udp_hdr_t, check);
-            check_enabled = true;
-        }
-        else
-        {
-            continue;
-        }
-
-        int result = nat_module_init(&nat_modules[num_nat_modules],
-                                     fw_config.interface,
-                                     nat_cfg->protocol,
-                                     nat_cfg,
-                                     port_table,
-                                     fw_config.interface_ip,
-                                     src_port_off,
-                                     dst_port_off,
-                                     check_off,
-                                     check_enabled);
-        assert(result == NAT_ERR_OKAY);
-
-        port_table->nat_enabled = nat_cfg->enabled;
-        num_nat_modules++;
-    }
+    /* Set up NAT modules and port tables */
+    num_nat_modules = nat_modules_init(nat_modules, fw_config.nat_configs, fw_config.num_nat_configs,
+                                       fw_config.interface_ip, true);
 
     tx_provide();
 }

@@ -11,6 +11,11 @@
 #include <stddef.h>
 #include <sys/types.h>
 
+#include <sddf/timer/config.h>
+#include <sddf/serial/queue.h>
+#include <sddf/serial/config.h>
+#include <lions/fs/config.h>
+
 #define MUSLC_HIGHEST_SYSCALL SYS_pkey_free
 #define MUSLC_NUM_SYSCALLS (MUSLC_HIGHEST_SYSCALL + 1)
 
@@ -38,8 +43,35 @@ typedef struct {
     int (*tcp_socket_getpeername)(int index, uint32_t *addr, uint16_t *port);
 } libc_socket_config_t;
 
-/* heap and heap_size: memory region to use for malloc/brk/mmap.
-   Pass NULL/0 if the component does not need heap allocation. */
-void libc_init(libc_socket_config_t *socket_config, void *heap, size_t heap_size);
+#define LIONS_LIBC_OPTIONS_V1 1
+
+typedef struct {
+   /* Version number.  Incremented when new fields are added so we can catch
+      when users forget to initialise new fields. C won't catch this and will
+      just zero-initialise missed fields, which might not be what users want. */
+   uint32_t version;
+
+   /* socket_config: configuration of networking sockets (TCP). Pass NULL to
+      disable these syscalls. */
+   libc_socket_config_t *socket_config;
+   /* heap/heap_size: a memory region to use for malloc/brk/mmap.
+      Pass NULL/0 if you do not need to use heap allocation. */
+   void *heap;
+   size_t heap_size;
+   /* timer_config: access to the timer subsystem for gettime() and nanosleep()
+      Pass NULL if you do not want to use these syscalls.
+      Requires libmicrokitco. */
+   timer_client_config_t *timer_config;
+   /* fs_connection: connection to a FS server, usually from 'fs_config.server'
+      Pass NULL to disable file system access. */
+   fs_connection_resource_t *fs_connection;
+   /* serial_tx_queue/serial_client_config: Pass to allow libc printf() to talk
+      to a serial driver. Without this (NULL), falls back to seL4 debug printing,
+      which only works in debug mode (and is very slow). */
+   serial_queue_handle_t *serial_tx_queue;
+   serial_client_config_t *serial_config;
+} lions_libc_options_t;
+
+void libc_init(lions_libc_options_t *options);
 void libc_define_syscall(int syscall_num, muslcsys_syscall_t syscall_func);
 int socket_index_of_fd(int fd);

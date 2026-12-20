@@ -25,6 +25,8 @@
 #include <lions/fs/helpers.h>
 #include <lions/fs/config.h>
 
+#include "posix_priv.h"
+
 #define FILE_SUCC 0
 #define FILE_ERR  1
 
@@ -267,6 +269,14 @@ static int file_dup3(int oldfd, int newfd) {
 }
 
 static int fstat_int(const char *path, struct stat *statbuf) {
+    // FatFS rejects "/" with FR_INVALID_NAME, so return a minimal stat for it
+    // here instead of forwarding to the FS server.
+    if (strcmp(path, "/") == 0) {
+        memset(statbuf, 0, sizeof(*statbuf));
+        statbuf->st_mode = S_IFDIR | 0755;
+        return 0;
+    }
+
     ptrdiff_t path_buffer;
     int err = fs_buffer_allocate(&path_buffer);
     if (err) {
@@ -293,12 +303,6 @@ static int fstat_int(const char *path, struct stat *statbuf) {
                                                   } });
 
     fs_buffer_free(path_buffer);
-
-    // FIXME: FS returns this error for "/"
-    if (completion.status == FS_STATUS_INVALID_NAME) {
-        fs_buffer_free(output_buffer);
-        return 0;
-    }
 
     if (completion.status != FS_STATUS_SUCCESS) {
         fs_buffer_free(output_buffer);
@@ -700,14 +704,37 @@ static long sys_unlinkat(va_list ap) {
     return 0;
 }
 
-void libc_init_file() {
+/* A filesystem "no-op" handler that always returns ENOENT, as we don't have
+   a filesystem. */
+static long sys_always_enoent(va_list ap) {
+    return -ENOENT;
+}
+
+void libc_init_file(fs_connection_resource_t *fs_connection) {
+    memset(fs_server_fd_map, -1, sizeof(fs_server_fd_map));
+    memset(fd_path, 0, sizeof(fd_path));
+
+    if (fs_connection == NULL) {
+        /* In the case that we don't have a connection to an FS server, connect
+           up to the no-op syscalls. */
+
+        libc_define_syscall(__NR_newfstatat, sys_always_enoent);
+        libc_define_syscall(__NR_readlinkat, sys_always_enoent);
+        libc_define_syscall(__NR_openat, sys_always_enoent);
+        /* lseek() will return error anyway since we can't have open file descriptors */
+        libc_define_syscall(__NR_lseek, sys_lseek);
+        libc_define_syscall(__NR_mkdirat, sys_always_enoent);
+        libc_define_syscall(__NR_unlinkat, sys_always_enoent);
+
+        return;
+    }
+
+    fs_helpers_init(fs_connection);
+
     libc_define_syscall(__NR_newfstatat, sys_fstatat);
     libc_define_syscall(__NR_readlinkat, sys_readlinkat);
     libc_define_syscall(__NR_openat, sys_openat);
     libc_define_syscall(__NR_lseek, sys_lseek);
     libc_define_syscall(__NR_mkdirat, sys_mkdirat);
     libc_define_syscall(__NR_unlinkat, sys_unlinkat);
-
-    memset(fs_server_fd_map, -1, sizeof(fs_server_fd_map));
-    memset(fd_path, 0, sizeof(fd_path));
 }

@@ -427,36 +427,48 @@ def getPing(request, interfaceInt):
         return {"error": UnknownErrStr}, 404
 
 ###### NAT configuration methods ######
-
-@app.route('/api/nat/<string:protocolStr>/<int:interfaceInt>/enabled', methods=['GET', 'PUT'])
-def nat_enabled_handler(request, protocolStr, interfaceInt):
+# Enable or disable NAT for a protocol on an interface
+@app.route("/api/nat/<string:protocolStr>/<int:interfaceInt>/<int:enabled>", methods=["POST"])
+def setNatEnabled(request, protocolStr, interfaceInt, enabled):
     try:
         if interfaceInt < 0 or interfaceInt >= lions_firewall.interface_count_get():
+            print(f"UI SERVER|ERR: Supplied interface integer {interfaceInt} does not match existing interfaces.")
             raise OSError(OSErrInvalidInterface, OSErrStrings[OSErrInvalidInterface])
-        interface = interfaceInt
 
         if protocolStr not in protocolNums.keys():
-            print(f"UI SERVER|ERR: Supplied protocol string {protocolStr} does not match any protocols.")
+            print(f"UI SERVER|ERR: Supplied protocol string {protocolStr} does not match existing protocols.")
             raise OSError(OSErrInvalidInput, OSErrStrings[OSErrInvalidInput])
         protocol = protocolNums[protocolStr]
 
-        if request.method == 'GET':
-            enabled = lions_firewall.nat_get_enabled(interface, protocol)
-            print(f"UI SERVER|NAT GET: iface={interface} proto={hex(protocol)} enabled={enabled}")
-            return {"enabled": bool(enabled)}
-        else:
-            body = request.json
-            if body is None or "enabled" not in body:
-                return {"error": "missing 'enabled' field"}, 400
-            enabled = bool(body["enabled"])
-            print(f"UI SERVER|NAT SET: iface={interface} proto={hex(protocol)} enabled={enabled}")
-            lions_firewall.nat_set_enabled(interface, protocol, enabled)
-            return {"status": "ok"}
+        lions_firewall.nat_set_enabled(interfaceInt, protocol, bool(enabled))
+        return {"status": "ok", "nat_enabled": bool(enabled)}
     except OSError as OSErr:
-        print(f"UI SERVER|ERR: OS Error: nat_enabled_handler: {OSErrStrings[OSErr.errno]}")
+        print(f"UI SERVER|ERR: OS Error: setNatEnabled: {OSErrStrings[OSErr.errno]}")
         return {"error": OSErrStrings[OSErr.errno]}, 404
     except Exception as exception:
-        print(f"UI SERVER|ERR: Unknown Error: nat_enabled_handler: {exception}.")
+        print(f"UI SERVER|ERR: Unknown Error: setNatEnabled: {exception}.")
+        return {"error": UnknownErrStr}, 404
+
+# Check whether NAT is enabled for a protocol on an interface
+@app.route("/api/nat/<string:protocolStr>/<int:interfaceInt>", methods=["GET"])
+def getNatEnabled(request, protocolStr, interfaceInt):
+    try:
+        if interfaceInt < 0 or interfaceInt >= lions_firewall.interface_count_get():
+            print(f"UI SERVER|ERR: Supplied interface integer {interfaceInt} does not match existing interfaces.")
+            raise OSError(OSErrInvalidInterface, OSErrStrings[OSErrInvalidInterface])
+
+        if protocolStr not in protocolNums.keys():
+            print(f"UI SERVER|ERR: Supplied protocol string {protocolStr} does not match existing protocols.")
+            raise OSError(OSErrInvalidInput, OSErrStrings[OSErrInvalidInput])
+        protocol = protocolNums[protocolStr]
+
+        enabled = lions_firewall.nat_get_enabled(interfaceInt, protocol)
+        return {"nat_enabled": bool(enabled)}
+    except OSError as OSErr:
+        print(f"UI SERVER|ERR: OS Error: getNatEnabled: {OSErrStrings[OSErr.errno]}")
+        return {"error": OSErrStrings[OSErr.errno]}, 404
+    except Exception as exception:
+        print(f"UI SERVER|ERR: Unknown Error: getNatEnabled: {exception}.")
         return {"error": UnknownErrStr}, 404
 
 ############ Web UI routes ############
@@ -983,56 +995,119 @@ body {
 """
     return Response(body=css, headers={'Content-Type': 'text/css'})
 
-@app.route("/nat_settings")
+@app.route('/nat_settings')
 def nat_settings(request):
-    html = r"""
+    html = """
 <!DOCTYPE html>
 <html>
-    <head>
-        <meta charset="utf-8" />
-        <title>Firewall Network Address Translation</title>
-        <link rel="stylesheet" href="/main.css" />
-    </head>
-    <body>
-        <h1>Firewall Network Address Translation</h1>
-        <nav>
-            <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/nat_settings">NAT</a> | <a href="/ping_settings">Ping Settings</a>
-        </nav>
-        <h2>External Interface NAT</h2>
-        <p>NAT translates outbound traffic from the internal network using the external interface IP.</p>
-        <h3>TCP</h3>
-        <div>
-            <input type="checkbox" id="iface0-tcp-enabled" />
-            <label for="iface0-tcp-enabled">NAT enabled</label>
-            <button onclick="updateNat('tcp', 0)">Apply</button>
-        </div>
-        <h3>UDP</h3>
-        <div>
-            <input type="checkbox" id="iface0-udp-enabled" />
-            <label for="iface0-udp-enabled">NAT enabled</label>
-            <button onclick="updateNat('udp', 0)">Apply</button>
-        </div>
-        <script>
-        const getNat = async (protocol, iface) => {
-            const data = await fetch(`/api/nat/${protocol}/${iface}/enabled`).then(r => r.json());
-            document.querySelector(`#iface${iface}-${protocol}-enabled`).checked = !!data?.enabled;
-        };
+  <head>
+    <meta charset="utf-8">
+    <title>NAT Settings</title>
+    <link rel="stylesheet" href="/main.css">
+  </head>
+  <body>
+    <h1>Network Address Translation Settings</h1>
+    <nav>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/nat_settings">NAT</a> | <a href="/ping_settings">Ping Settings</a>
+    </nav>
 
-        const updateNat = async (protocol, iface) => {
-            const enabled = document.querySelector(`#iface${iface}-${protocol}-enabled`).checked;
-            await fetch(`/api/nat/${protocol}/${iface}/enabled`, {
-                method: "PUT",
-                headers: {"Content-Type": "application/json"},
-                body: JSON.stringify({enabled})
+    <h2>Toggle NAT</h2>
+    <p>Control whether the firewall replaces the source address of traffic forwarded out of the selected interface with the interface's IP address. NAT is set separately for TCP and UDP.</p>
+
+    <div class="default-action-container" style="max-width: 18rem;">
+      <label for="nat-interface">Interface</label>
+      <select id="nat-interface"></select>
+      <label for="nat-protocol">Protocol</label>
+      <select id="nat-protocol">
+        <option value="tcp">TCP</option>
+        <option value="udp">UDP</option>
+      </select>
+    </div>
+
+    <div class="default-action-container">
+      <h3 id="nat-title">NAT Status</h3>
+      <div>
+        <input type="checkbox" id="nat-enabled">
+        <label for="nat-enabled">NAT enabled</label>
+        <button id="apply-nat-btn">Apply</button>
+        <span id="nat-status">Loading...</span>
+      </div>
+    </div>
+
+    <script>
+      function selectedInterfaceName() {
+        var select = document.getElementById('nat-interface');
+        return select.options[select.selectedIndex].text;
+      }
+
+      function updateStatus(statusData) {
+        var statusSpan = document.getElementById('nat-status');
+        if (statusData.error) {
+          statusSpan.textContent = 'Error: ' + statusData.error;
+          statusSpan.style.color = 'red';
+        } else {
+          document.getElementById('nat-enabled').checked = statusData.nat_enabled;
+          statusSpan.textContent = statusData.nat_enabled ? 'Enabled' : 'Disabled';
+          statusSpan.style.color = statusData.nat_enabled ? 'green' : 'gray';
+        }
+      }
+
+      function loadNatStatus() {
+        var interfaceNum = Number(document.getElementById('nat-interface').value);
+        var protocol = document.getElementById('nat-protocol').value;
+        document.getElementById('nat-title').textContent = selectedInterfaceName() + ' ' + protocol.toUpperCase() + ' NAT Status';
+        fetch('/api/nat/' + protocol + '/' + interfaceNum)
+          .then(function(response) { return response.json(); })
+          .then(function(data) { updateStatus(data); })
+          .catch(function() {
+            updateStatus({ error: 'Could not load status' });
+          });
+      }
+
+      function applyNat() {
+        var interfaceNum = Number(document.getElementById('nat-interface').value);
+        var protocol = document.getElementById('nat-protocol').value;
+        var enabled = document.getElementById('nat-enabled').checked;
+        fetch('/api/nat/' + protocol + '/' + interfaceNum + '/' + (enabled ? 1 : 0), {
+          method: 'POST'
+        })
+        .then(function(response) { return response.json(); })
+        .then(function(data) {
+          updateStatus(data);
+        })
+        .catch(function() {
+          alert('Error updating NAT');
+        });
+      }
+
+      document.addEventListener("DOMContentLoaded", function() {
+        var interfaceSelect = document.getElementById('nat-interface');
+        document.getElementById('apply-nat-btn').addEventListener('click', applyNat);
+        interfaceSelect.addEventListener('change', loadNatStatus);
+        document.getElementById('nat-protocol').addEventListener('change', loadNatStatus);
+
+        fetch('/api/interfaces')
+          .then(function(response) { return response.json(); })
+          .then(function(data) {
+            if (data.error) {
+              updateStatus({ error: data.error });
+              return;
+            }
+            interfaceSelect.innerHTML = '';
+            data.interfaces.forEach(function(info, index) {
+              var option = document.createElement('option');
+              option.value = index;
+              option.textContent = info.interface;
+              interfaceSelect.appendChild(option);
             });
-        };
-
-        window.onload = () => {
-            getNat("tcp", 0);
-            getNat("udp", 0);
-        };
-        </script>
-    </body>
+            loadNatStatus();
+          })
+          .catch(function() {
+            updateStatus({ error: 'Error loading interfaces' });
+          });
+      });
+    </script>
+  </body>
 </html>
 """
     return Response(body=html, headers={'Content-Type': 'text/html'})
@@ -1050,7 +1125,7 @@ def ping_settings(request):
   <body>
     <h1>Ping Response Settings</h1>
     <nav>
-      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/ping_settings">Ping Settings</a>
+      <a href="/">Home</a> | <a href="/routing_config">Routing Config</a> | <a href="/rules">Rules</a> | <a href="/interface">Interface</a> | <a href="/nat_settings">NAT</a> | <a href="/ping_settings">Ping Settings</a>
   </nav>
 
     <h2>Toggle Ping Response</h2>

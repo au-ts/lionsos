@@ -25,7 +25,6 @@ endif
 
 CFLAGS_mp := \
 	-I$(MICROPYTHON_DIR)/lwip_include \
-	-Wno-shift-op-parentheses \
 	-Wno-tautological-constant-out-of-range-compare \
 	-I$(MICROPYTHON_DIR)
 
@@ -39,12 +38,16 @@ micropython.elf: FORCE mpy-cross \
 		$(MICROPYTHON_FROZEN_MANIFEST) \
 		$(MICROPYTHON_EXEC_MODULE) \
 		$(MICROPYTHON_USER_C_MODULES_PATH) \
+		libsddf_util_debug.a \
 		lib_sddf_lwip_mp.a \
 		libmicrokitco_mp.a \
 		tcp_mp.o \
 		| $(LIONS_LIBC)/include
 	$(MAKE) -C $(MICROPYTHON_DIR) \
-		-j$(nproc) \
+		LIONSOS=$(LIONSOS) \
+		SDDF=$(SDDF) \
+		LWIP=$(LWIP) \
+		LIBMICROKITCO_PATH=$(LIBMICROKITCO_PATH) \
 		MICROKIT_SDK=$(MICROKIT_SDK) \
 		MICROKIT_BOARD=$(MICROKIT_BOARD) \
 		MICROKIT_CONFIG=$(MICROKIT_CONFIG) \
@@ -65,6 +68,10 @@ micropython.elf: FORCE mpy-cross \
 		MICROPYTHON_LIBC=$(LIONS_LIBC)
 
 mpy-cross: FORCE $(LIONSOS)/dep/micropython/mpy-cross
-	make -C $(LIONSOS)/dep/micropython/mpy-cross BUILD=$(abspath ./mpy_cross)
+	$(MAKE) -C $(LIONSOS)/dep/micropython/mpy-cross BUILD=$(abspath ./mpy_cross)
 
 FORCE: ;
+
+$(LIONSOS)/dep/micropython/py/mkenv.mk $(LIONSOS)/dep/micropython/mpy-cross &:
+	cd ${LIONSOS} && git submodule update --init dep/micropython
+	cd ${LIONSOS}/dep/micropython && git submodule update --init lib/micropython-lib

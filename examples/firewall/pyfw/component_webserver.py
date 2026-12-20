@@ -3,12 +3,12 @@
 from sdfgen import SystemDescription
 from pyfw.component_base import Component
 from pyfw.constants import (
-    interfaces,
+    BuildConstants,
     supported_protocols,
-    webserver_tx_interface_idx,
 )
+from pyfw.specs import FirewallMemoryRegion
 from config_structs import (
-    EthHwaddrLen,
+    Mac802Bytes,
     FwNatPortTableConfig,
     FwWebserverConfig,
     FwWebserverInterfaceConfig,
@@ -34,7 +34,7 @@ class Webserver(Component, FwWebserverConfig):
 
         # Create per-interface resources
         self._interfaces: list[FwWebserverInterfaceConfig] = []
-        for iface in interfaces:
+        for iface in BuildConstants.interfaces():
             self._interfaces.append(
                 FwWebserverInterfaceConfig(
                     mac_addr=iface.mac_list,
@@ -44,6 +44,7 @@ class Webserver(Component, FwWebserverConfig):
                     data=None,
                     rx_free=None,
                     nat_configs=[],
+                    nat_ch=0,
                 )
             )
 
@@ -53,25 +54,28 @@ class Webserver(Component, FwWebserverConfig):
             interfaces=self._interfaces,
             router=None,
             arp_queue=None,
-            tx_interface=webserver_tx_interface_idx,
+            tx_interface=BuildConstants.webserver_tx_interface_idx(),
         )
 
-    def add_nat_ppc_channel(self, protocol, interface, tx_ch, port_table_mr):
-        """Register PPC channel to TX virtualizer and port table region for NAT enable/disable"""
-        nat_config = FwNatPortTableConfig(
-            base_port=0,
-            ports_capacity=0,
-            port_table=port_table_mr.map(self.pd, "ro"),
-            protocol=protocol,
-            enabled=True,
-            webserver_ch=tx_ch,
+    # The webserver maps the port tables read only so it can read the NAT state
+    def add_nat_config(self, interface_idx: int, protocol: int, base_port: int, capacity: int,
+                       enabled: bool, port_table_mr: FirewallMemoryRegion) -> None:
+        nat_configs = self.interfaces[interface_idx].nat_configs
+        assert nat_configs is not None
+        nat_configs.append(
+            FwNatPortTableConfig(
+                protocol=protocol,
+                base_port=base_port,
+                ports_capacity=capacity,
+                enabled=enabled,
+                port_table=port_table_mr.map(self.pd, "r"),
+            )
         )
-        self._interfaces[interface].nat_configs.append(nat_config)
 
     def finalise_config(self) -> None:
-        assert self.interfaces is not None and len(self.interfaces) == len(interfaces)
+        assert self.interfaces is not None and len(self.interfaces) == len(BuildConstants.interfaces())
         for iface in self.interfaces:
-            assert iface.mac_addr is not None and len(iface.mac_addr) == EthHwaddrLen
+            assert iface.mac_addr is not None and len(iface.mac_addr) == Mac802Bytes
             assert iface.ip is not None and iface.ip != 0
             assert iface.name is not None and iface.name != ""
             assert iface.filters is not None and len(iface.filters) == len(supported_protocols)

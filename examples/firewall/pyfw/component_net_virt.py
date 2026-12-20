@@ -7,8 +7,6 @@ from pyfw.constants import (
     BuildConstants,
     dma_buffer_queue,
     dma_buffer_queue_region,
-    nat_port_table_region,
-    supported_protocols,
 )
 from pyfw.specs import FirewallMemoryRegion, TrackedNet
 from config_structs import (
@@ -18,7 +16,6 @@ from config_structs import (
     FwNetVirtRxConfig,
     FwNetVirtTxConfig,
     FwNatPortTableConfig,
-    RegionResource,
 )
 
 SDF_Channel = SystemDescription.Channel
@@ -38,7 +35,6 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
 
         # Store the network interface so sDDF net clients can be added
         self._sddf_net: TrackedNet = sddf_net
-        self._net_interface = net_interface
 
         # Initialise Rx virtualiser config class
         FwNetVirtRxConfig.__init__(
@@ -95,22 +91,21 @@ class NetVirtRx(Component, FwNetVirtRxConfig):
             ch=ch.pd_b_id,
         )
 
-    def add_nat_config_with_port_table(self, protocol: int, base_port: int, capacity: int, port_table_mr: FirewallMemoryRegion, webserver_ch: int = 0) -> None:
-        """Configure NAT with a shared port table (for RX/TX sharing)"""
-        nat_config = FwNatPortTableConfig(
-            base_port=base_port,
-            ports_capacity=capacity,
-            port_table=port_table_mr.map(self.pd, "rw"),
-            protocol=protocol,
-            enabled=True,
-            webserver_ch=webserver_ch,
+    def add_nat_config(self, protocol: int, base_port: int, capacity: int, enabled: bool,
+                       port_table_mr: FirewallMemoryRegion) -> None:
+        assert self.nat_configs is not None
+        self.nat_configs.append(
+            FwNatPortTableConfig(
+                protocol=protocol,
+                base_port=base_port,
+                ports_capacity=capacity,
+                enabled=enabled,
+                port_table=port_table_mr.map(self.pd, "r"),
+            )
         )
 
-        assert self.nat_configs is not None
-        self.nat_configs.append(nat_config)
-
-    def set_nat_dma_region(self, dma_region) -> None:
-        """Map RX DMA region with write permissions for NAT packet modification"""
+    # The Rx virtualiser maps the Rx DMA region as read-write so NAT can modify packets
+    def set_nat_dma_region(self, dma_region: FirewallMemoryRegion) -> None:
         self.nat_dma_region = dma_region.map_device(self.pd, "rw")
 
     def finalise_config(self) -> None:
@@ -136,7 +131,6 @@ class NetVirtTx(Component, FwNetVirtTxConfig):
 
         # Store data region as a dictionary to be sorted into list upon finalisation
         self._data_regions: dict[int, DeviceRegionResource] = {}
-        self._net_interface = net_interface
 
         # Initialise Tx virtualiser config class
         FwNetVirtTxConfig.__init__(
@@ -196,19 +190,18 @@ class NetVirtTx(Component, FwNetVirtTxConfig):
             )
         )
 
-    def add_nat_config_with_port_table(self, protocol: int, base_port: int, capacity: int, port_table_mr: FirewallMemoryRegion, webserver_ch: int = 0) -> None:
-        """Configure NAT with a shared port table (for RX/TX sharing)"""
-        nat_config = FwNatPortTableConfig(
-            base_port=base_port,
-            ports_capacity=capacity,
-            port_table=port_table_mr.map(self.pd, "rw"),
-            protocol=protocol,
-            enabled=True,
-            webserver_ch=webserver_ch,
-        )
-
+    def add_nat_config(self, protocol: int, base_port: int, capacity: int, enabled: bool,
+                       port_table_mr: FirewallMemoryRegion) -> None:
         assert self.nat_configs is not None
-        self.nat_configs.append(nat_config)
+        self.nat_configs.append(
+            FwNatPortTableConfig(
+                protocol=protocol,
+                base_port=base_port,
+                ports_capacity=capacity,
+                enabled=enabled,
+                port_table=port_table_mr.map(self.pd, "rw"),
+            )
+        )
 
     def finalise_config(self) -> None:
         assert self.data_regions is not None and len(self.data_regions) == 0

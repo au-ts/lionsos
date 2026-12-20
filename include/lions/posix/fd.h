@@ -6,6 +6,7 @@
 #pragma once
 
 #include <stdlib.h>
+#include <unistd.h>
 #include <sys/stat.h>
 #include <sys/types.h>
 
@@ -18,11 +19,6 @@
 /*
  * Reserved FDs for special files
  */
-
-// stdio
-#define STDIN_FD  0
-#define STDOUT_FD 1
-#define STDERR_FD 2
 
 // /etc/services
 #define SERVICES_FD (MAX_FDS)

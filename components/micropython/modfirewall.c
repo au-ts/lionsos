@@ -94,6 +94,19 @@ static fw_os_err_t filter_err_to_os_err(fw_filter_err_t filter_err)
     }
 }
 
+/* Convert a NAT error to OS error */
+static fw_os_err_t nat_err_to_os_err(fw_nat_err_t nat_err)
+{
+    switch (nat_err) {
+    case NAT_ERR_OKAY:
+        return OS_ERR_OKAY;
+    case NAT_ERR_INVALID_PROTOCOL:
+        return OS_ERR_INVALID_PROTOCOL;
+    default:
+        return OS_ERR_INTERNAL_ERROR;
+    }
+}
+
 /* Prints and raises an OS error. */
 static void raise_error(fw_os_err_t err)
 {
@@ -118,6 +131,21 @@ static uint8_t find_filter_index(uint8_t interface_idx, uint16_t protocol)
 {
     for (uint8_t i = 0; i < fw_config.interfaces[interface_idx].num_filters; i++) {
         if (fw_config.interfaces[interface_idx].filters[i].protocol == protocol) {
+            return i;
+        }
+    }
+
+    raise_error(OS_ERR_INVALID_PROTOCOL);
+    return FW_MAX_FILTERS;
+}
+
+/* Find the index of the NAT port table matching the given protocol on an
+ * interface. Raises a micropython error and returns FW_MAX_FILTERS if no
+ * matching port table is found. */
+static uint8_t find_nat_index(uint8_t interface_idx, uint16_t protocol)
+{
+    for (uint8_t i = 0; i < fw_config.interfaces[interface_idx].num_nat_configs; i++) {
+        if (fw_config.interfaces[interface_idx].nat_configs[i].protocol == protocol) {
             return i;
         }
     }
@@ -158,12 +186,12 @@ static mp_obj_t interface_get_mac(mp_obj_t interface_idx_in)
         return mp_const_none;
     }
 
-    mp_obj_t tuple[ETH_HWADDR_LEN];
-    for (uint8_t i = 0; i < ETH_HWADDR_LEN; i++) {
+    mp_obj_t tuple[MAC802_BYTES];
+    for (uint8_t i = 0; i < MAC802_BYTES; i++) {
         tuple[i] = mp_obj_new_int_from_uint(fw_config.interfaces[interface_idx].mac_addr[i]);
     }
 
-    return mp_obj_new_tuple(ETH_HWADDR_LEN, tuple);
+    return mp_obj_new_tuple(MAC802_BYTES, tuple);
 }
 
 static MP_DEFINE_CONST_FUN_OBJ_1(interface_get_mac_obj, interface_get_mac);
@@ -511,9 +539,7 @@ static mp_obj_t rule_get_nth(mp_obj_t interface_idx_in, mp_obj_t protocol_in, mp
 
 static MP_DEFINE_CONST_FUN_OBJ_3(rule_get_nth_obj, rule_get_nth);
 
-/* NAT API functions */
-
-/* nat_set_enabled(interface, protocol, enabled) — PPC call to TX virtualizer only */
+/* Enable or disable NAT for a protocol on an interface */
 static mp_obj_t nat_set_enabled(mp_obj_t interface_idx_in, mp_obj_t protocol_in, mp_obj_t enabled_in)
 {
     uint8_t interface_idx = mp_obj_get_int(interface_idx_in);
@@ -521,51 +547,44 @@ static mp_obj_t nat_set_enabled(mp_obj_t interface_idx_in, mp_obj_t protocol_in,
         return mp_const_none;
     }
 
-    uint8_t protocol = mp_obj_get_int(protocol_in);
+    uint16_t protocol = mp_obj_get_int(protocol_in);
+    if (find_nat_index(interface_idx, protocol) == FW_MAX_FILTERS) {
+        return mp_const_none;
+    }
     bool enabled = mp_obj_is_true(enabled_in);
 
-    // PPC to the Rx virtualiser, who then PPCs to the Tx virtualiser, all three components update their local copy.
-
-    for (uint8_t i = 0; i < fw_config.interfaces[interface_idx].num_nat_configs; i++) {
-        if (fw_config.interfaces[interface_idx].nat_configs[i].protocol == protocol) {
-            microkit_mr_set(NAT_SET_ENABLED_ARG_ENABLED, (seL4_Word)enabled);
-            (void)microkit_ppcall(fw_config.interfaces[interface_idx].nat_configs[i].webserver_ch,
-                                  microkit_msginfo_new(NAT_SET_ENABLED, NAT_SET_ENABLED_NUM_ARGS));
-            fw_nat_err_t err = (fw_nat_err_t)microkit_mr_get(NAT_RET_ERR);
-            if (err != NAT_ERR_OKAY) {
-                raise_error(OS_ERR_INTERNAL_ERROR);
-                return mp_const_none;
-            }
-            return mp_const_none;
-        }
+    microkit_mr_set(NAT_SET_ENABLED_ARG_PROTOCOL, protocol);
+    microkit_mr_set(NAT_SET_ENABLED_ARG_ENABLED, enabled);
+    (void)microkit_ppcall(fw_config.interfaces[interface_idx].nat_ch,
+                          microkit_msginfo_new(NAT_SET_ENABLED, NAT_SET_ENABLED_NUM_ARGS));
+    fw_os_err_t os_err = nat_err_to_os_err(microkit_mr_get(NAT_RET_ERR));
+    if (os_err != OS_ERR_OKAY) {
+        raise_error(os_err);
+        return mp_obj_new_int_from_uint(os_err);
     }
 
-    raise_error(OS_ERR_INVALID_PROTOCOL);
     return mp_const_none;
 }
 
 static MP_DEFINE_CONST_FUN_OBJ_3(nat_set_enabled_obj, nat_set_enabled);
 
-/* nat_get_enabled(interface, protocol) — direct read from port table shared memory */
+/* Check whether NAT is enabled for a protocol on an interface. This is read
+ * straight from the port table. */
 static mp_obj_t nat_get_enabled(mp_obj_t interface_idx_in, mp_obj_t protocol_in)
 {
     uint8_t interface_idx = mp_obj_get_int(interface_idx_in);
-    if (interface_idx >= fw_config.num_interfaces) {
-        return mp_const_false;
+    if (!check_interface_index(interface_idx)) {
+        return mp_const_none;
     }
 
-    uint8_t protocol = mp_obj_get_int(protocol_in);
-
-    for (uint8_t i = 0; i < fw_config.interfaces[interface_idx].num_nat_configs; i++) {
-        if (fw_config.interfaces[interface_idx].nat_configs[i].protocol == protocol) {
-            fw_nat_port_table_t *table = (fw_nat_port_table_t *)
-                fw_config.interfaces[interface_idx].nat_configs[i].port_table.vaddr;
-            return mp_obj_new_bool(table->nat_enabled);
-        }
+    uint16_t protocol = mp_obj_get_int(protocol_in);
+    uint8_t nat_idx = find_nat_index(interface_idx, protocol);
+    if (nat_idx == FW_MAX_FILTERS) {
+        return mp_const_none;
     }
 
-    /* NAT not configured for this interface/protocol — not an error, just disabled */
-    return mp_const_false;
+    fw_nat_port_table_t *table = fw_config.interfaces[interface_idx].nat_configs[nat_idx].port_table.vaddr;
+    return mp_obj_new_bool(table->enabled);
 }
 
 static MP_DEFINE_CONST_FUN_OBJ_2(nat_get_enabled_obj, nat_get_enabled);

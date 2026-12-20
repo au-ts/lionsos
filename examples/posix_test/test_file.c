@@ -32,10 +32,6 @@ __attribute__((__section__(".serial_client_config"))) serial_client_config_t ser
 __attribute__((__section__(".timer_client_config"))) timer_client_config_t timer_config;
 __attribute__((__section__(".fs_client_config"))) fs_client_config_t fs_config;
 
-fs_queue_t *fs_command_queue;
-fs_queue_t *fs_completion_queue;
-char *fs_share;
-
 serial_queue_handle_t serial_tx_queue_handle;
 serial_queue_handle_t serial_rx_queue_handle;
 
@@ -734,7 +730,16 @@ void run_tests(void) {
 }
 
 void cont(void) {
-    libc_init(NULL, libc_heap, sizeof(libc_heap));
+    libc_init(&(lions_libc_options_t){
+        .version = LIONS_LIBC_OPTIONS_V1,
+        .socket_config = NULL,
+        .heap = libc_heap,
+        .heap_size = sizeof(libc_heap),
+        .timer_config = &timer_config,
+        .fs_connection = fs_enabled ? &fs_config.server : NULL,
+        .serial_tx_queue = &serial_tx_queue_handle,
+        .serial_config = &serial_config,
+    });
 
     if (fs_enabled) {
         fs_cmpl_t completion;
@@ -770,9 +775,6 @@ void init(void) {
 
     if (fs_enabled) {
         fs_set_blocking_wait(blocking_wait);
-        fs_command_queue = fs_config.server.command_queue.vaddr;
-        fs_completion_queue = fs_config.server.completion_queue.vaddr;
-        fs_share = fs_config.server.share.vaddr;
     }
 
     stack_ptrs_arg_array_t costacks = { (uintptr_t)libc_cothread_stack };

@@ -8,7 +8,7 @@ from sdfgen_helper import copy_elf, update_elf_section
 
 from sdfgen import SystemDescription, Sddf, DeviceTree
 
-assert version("sdfgen").split(".")[1] == "28", "Unexpected sdfgen version"
+assert version("sdfgen").split(".")[1] == "35", "Unexpected sdfgen version"
 
 from typing import List
 from pyfw.memory_layout import (
@@ -25,15 +25,15 @@ from pyfw.constants import (
     BuildConstants,
     BOARDS,
     FILTER_ACTION_REJECT,
-    interfaces,
     supported_protocols,
-    webserver_tx_interface_idx,
     dma_buffer_region,
     ethtype_arp,
     arp_eth_opcode_request,
     arp_eth_opcode_response,
     eththype_ip,
     nat_port_table_region,
+    nat_port_table_capacity,
+    nat_base_port,
 )
 from pyfw.component_fw_interface import FirewallInterface
 
@@ -44,7 +44,7 @@ fw_interfaces: List[FirewallInterface] = []
 
 def generate(sdf_file: str, dtb: DeviceTree) -> None:
     # Create interfaces and component classes
-    for net_iface in interfaces:
+    for net_iface in BuildConstants.interfaces():
         iface = FirewallInterface(net_iface)
         fw_interfaces.append(iface)
 
@@ -71,7 +71,7 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
             f"rx_dma_region{iface.index}", dma_buffer_region.region_size, physical=True,
         )
 
-        ethernet_node_path = board.ethernet_node_path(iface.board_ethernet)
+        ethernet_node_path = board.ethernet_node_path(iface.board_ethernet_idx)
         ethernet_node = dtb.node(ethernet_node_path)
         assert ethernet_node is not None, (
             f"Could not find device tree node: {ethernet_node_path}"
@@ -91,69 +91,32 @@ def generate(sdf_file: str, dtb: DeviceTree) -> None:
         if not path.isdir(iface.out_dir):
             assert subprocess.run(["mkdir", iface.out_dir]).returncode == 0
 
-    # Create shared port tables for each interface (shared between RX and TX)
-    # so DNAT (RX) can find mappings created by SNAT (TX)
-    tcp_port_tables = {}
-    udp_port_tables = {}
-
-    for iface in fw_interfaces:
-        tcp_port_tables[iface.index] = FirewallMemoryRegion(
-            f"nat_port_table_iface{iface.index}_tcp",
-            nat_port_table_region.region_size
-        )
-        udp_port_tables[iface.index] = FirewallMemoryRegion(
-            f"nat_port_table_iface{iface.index}_udp",
-            nat_port_table_region.region_size
-        )
-
     router = Router()
     webserver = Webserver()
     icmp_module = IcmpModule()
 
-    # Create PPC channels from webserver to each virtualizer per protocol/interface,
-    # then wire them into the NAT configs so the webserver can enable/disable NAT via PPC.
+    # Each interface has one NAT port table per protocol. The Tx virtualiser
+    # writes to the tables, the Rx virtualiser and webserver only read them.
+    # The webserver enables/disables NAT with a PPC to the Tx virtualiser.
     for iface in fw_interfaces:
-        tcp_tx_ch = SDF_Channel(webserver.pd, iface.tx_virtualiser.pd, pp_a=True)
-        udp_tx_ch = SDF_Channel(webserver.pd, iface.tx_virtualiser.pd, pp_a=True)
-        BuildConstants.sdf().add_channel(tcp_tx_ch)
-        BuildConstants.sdf().add_channel(udp_tx_ch)
+        rx_virt = iface.rx_virtualiser
+        tx_virt = iface.tx_virtualiser
 
-        # Configure TCP NAT - RX and TX share the same port table
-        iface.rx_virtualiser.add_nat_config_with_port_table(
-            protocol=0x06,
-            base_port=49152,
-            capacity=512,
-            port_table_mr=tcp_port_tables[iface.index],
-        )
-        iface.tx_virtualiser.add_nat_config_with_port_table(
-            protocol=0x06,
-            base_port=49152,
-            capacity=512,
-            port_table_mr=tcp_port_tables[iface.index],
-            webserver_ch=tcp_tx_ch.pd_b_id,
-        )
+        webserver_tx_ch = SDF_Channel(webserver.pd, tx_virt.pd, pp_a=True)
+        BuildConstants.sdf().add_channel(webserver_tx_ch)
+        webserver.interfaces[iface.index].nat_ch = webserver_tx_ch.pd_a_id
 
-        # Configure UDP NAT - RX and TX share the same port table
-        iface.rx_virtualiser.add_nat_config_with_port_table(
-            protocol=0x11,
-            base_port=49152,
-            capacity=512,
-            port_table_mr=udp_port_tables[iface.index],
-        )
-        iface.tx_virtualiser.add_nat_config_with_port_table(
-            protocol=0x11,
-            base_port=49152,
-            capacity=512,
-            port_table_mr=udp_port_tables[iface.index],
-            webserver_ch=udp_tx_ch.pd_b_id,
-        )
+        for protocol, enabled in BuildConstants.initial_nat_state()[iface.index].items():
+            port_table = FirewallMemoryRegion(
+                f"nat_port_table_iface{iface.index}_{supported_protocols[protocol]}",
+                nat_port_table_region.region_size,
+            )
+            for virt in (rx_virt, tx_virt):
+                virt.add_nat_config(protocol, nat_base_port, nat_port_table_capacity, enabled, port_table)
+            webserver.add_nat_config(iface.index, protocol, nat_base_port, nat_port_table_capacity,
+                                     enabled, port_table)
 
-        # Map RX DMA region for NAT packet modification (DNAT needs write access)
-        iface.rx_virtualiser.set_nat_dma_region(iface.rx_dma_region)
-
-        # Register PPC channels in the webserver config for this interface/protocol
-        webserver.add_nat_ppc_channel(0x06, iface.index, tcp_tx_ch.pd_a_id, tcp_port_tables[iface.index])
-        webserver.add_nat_ppc_channel(0x11, iface.index, udp_tx_ch.pd_a_id, udp_port_tables[iface.index])
+        rx_virt.set_nat_dma_region(iface.rx_dma_region)
 
     # Create timer and serial subsystems
     serial_node = dtb.node(board.serial)
@@ -324,7 +287,7 @@ def wire_webserver_connections(
     router: Router,
 ) -> Sddf.Lwip:
 
-    tx_interface = fw_interfaces[webserver_tx_interface_idx]
+    tx_interface = fw_interfaces[BuildConstants.webserver_tx_interface_idx()]
 
     # Webserver is a transmit net client
     tx_interface.net_system.add_client_with_copier(webserver.pd, rx=False)
@@ -397,12 +360,15 @@ if __name__ == "__main__":
     parser.add_argument("--sdf", required=True)
     parser.add_argument("--objcopy", required=True)
     parser.add_argument("--objdump", required=True)
+    parser.add_argument("--num_interfaces", required=True)
     args = parser.parse_args()
 
     board = next(filter(lambda b: b.name == args.board, BOARDS))
 
     BuildConstants.set_output_dir(args.output)
     BuildConstants.set_sdf(SystemDescription(board.arch, board.paddr_top))
+    BuildConstants.set_num_interfaces(int(args.num_interfaces))
+
     sddf = Sddf(args.sddf)
 
     global obj_copy
