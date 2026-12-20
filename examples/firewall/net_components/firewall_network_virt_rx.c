@@ -12,11 +12,12 @@
 #include <sddf/util/util.h>
 #include <sddf/util/cache.h>
 #include <lions/firewall/arp.h>
-#include <lions/firewall/checksum.h>
 #include <lions/firewall/config.h>
 #include <lions/firewall/ethernet.h>
 #include <lions/firewall/ip.h>
 #include <lions/firewall/queue.h>
+#include <lions/firewall/common.h>
+#include <lions/firewall/nat_module.h>
 
 __attribute__((__section__(".net_virt_rx_config"))) net_virt_rx_config_t config;
 __attribute__((__section__(".fw_net_virt_rx_config"))) fw_net_virt_rx_config_t fw_config;
@@ -25,6 +26,9 @@ net_queue_handle_t rx_queue_drv;
 net_queue_handle_t rx_queue_clients[SDDF_NET_MAX_CLIENTS];
 
 fw_queue_t fw_free_clients[FW_MAX_FW_CLIENTS];
+
+bool nat_enabled;
+fw_nat_port_table_t *port_tables[FW_MAX_FILTERS];
 
 /* Boolean to indicate whether a packet has been enqueued into the driver's free queue during notification handling */
 static bool notify_drv;
@@ -86,6 +90,35 @@ static void rx_return(void)
             //
             // [1]: https://developer.arm.com/documentation/ddi0595/2021-06/AArch64-Instructions/DC-IVAC--Data-or-unified-Cache-line-Invalidate-by-VA-to-PoC
             cache_clean_and_invalidate(buffer_vaddr, buffer_vaddr + buffer.len);
+
+            /* Apply DNAT translation if enabled */
+            if (nat_enabled) {
+                uint16_t ethtype = htons(((eth_hdr_t *)buffer_vaddr)->ethtype);
+                if (ethtype == ETH_TYPE_IP) {
+                    ipv4_hdr_t *ip_hdr = (ipv4_hdr_t *)(buffer_vaddr + IPV4_HDR_OFFSET);
+                    uint16_t protocol = ip_hdr->protocol;
+
+                    fw_nat_err_t nat_err = NAT_ERR_UNSUPPORTED_PROTOCOL;
+                    for (uint8_t i = 0; i < fw_config.num_nat_configs; i++) {
+                        if (protocol == port_tables[i]->protocol) {
+                            nat_err = fw_nat_dnat_translate(port_tables[i], buffer_vaddr, fw_config.ip);
+                            break;
+                        }
+                    }
+
+                    /* Drop packet if destination translation fails */
+                    if (nat_err != NAT_ERR_OKAY) {
+                        LOG_FIREWALL_ERR("VIRT RX", "Could not perform dnat, dropping packet! protocol %u, dst_ip %s, err %u\n",
+                            protocol, ipaddr_to_string(ip_hdr->dst_ip, ip_addr_buf0), nat_err);
+                        buffer.io_or_offset = buffer.io_or_offset + config.data.io_addr;
+                        err = net_enqueue_free(&rx_queue_drv, buffer);
+                        assert(!err);
+                        notify_drv = true;
+                        continue;
+                    }
+                }
+            }
+
             int client = get_protocol_match(buffer_vaddr);
             if (client >= 0) {
                 err = net_enqueue_active(&rx_queue_clients[client], buffer);
@@ -176,6 +209,8 @@ static void rx_provide(void)
 
 void notified(microkit_channel ch)
 {
+    // LONG TODO
+    nat_enabled = port_tables[0]->enabled;
     rx_return();
     rx_provide();
 }
@@ -199,6 +234,12 @@ void init(void)
     for (int i = 0; i < fw_config.num_free_clients; i++) {
         fw_queue_init(&fw_free_clients[i], fw_config.free_clients[i].queue.vaddr, sizeof(net_buff_desc_t),
                       fw_config.free_clients[i].capacity);
+    }
+
+    /* Initialise NAT port tables */
+    for (int i = 0; i < fw_config.num_nat_configs; i++) {
+        /* Tx virt is responsible for initialising table itself */
+        port_tables[i] = fw_config.nat_configs[i].port_table.vaddr;
     }
 
     if (net_require_signal_free(&rx_queue_drv)) {

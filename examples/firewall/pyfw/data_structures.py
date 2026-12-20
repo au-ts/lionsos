@@ -10,6 +10,7 @@ from pyfw.configuration import (
     ROUTING_TABLE_CAPACITY,
     FILTER_RULES_CAPACITY,
     FILTER_INSTANCES_CAPACITY,
+    NAT_PORT_TABLE_CAPACITY,
 )
 
 from typing import Optional
@@ -118,4 +119,15 @@ filter_instances_region = FirewallDataStructure(
     type_list=[("fw_instances_table", 1), ("fw_instance", FILTER_INSTANCES_CAPACITY)],
     capacity=FILTER_INSTANCES_CAPACITY,
     elf_file="udp_filter.elf",
+)
+
+# --------------------------------------------- #
+# NAT port table
+nat_port_table_region = FirewallDataStructure(
+    type_list=[
+        ("fw_nat_port_table_t", 1),
+        ("fw_nat_port_mapping_t", NAT_PORT_TABLE_CAPACITY),
+    ],
+    capacity=NAT_PORT_TABLE_CAPACITY,
+    elf_file="firewall_network_virt_tx.elf",
 )

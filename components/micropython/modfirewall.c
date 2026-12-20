@@ -12,6 +12,7 @@
 #include <lions/firewall/filter.h>
 #include <lions/firewall/ip.h>
 #include <lions/firewall/routing.h>
+#include <lions/firewall/nat_module.h>
 
 #include "mpfirewallport.h"
 
@@ -87,6 +88,17 @@ static fw_os_err_t filter_err_to_os_err(fw_filter_err_t filter_err)
         return OS_ERR_INVALID_RULE_ID;
     case FILTER_ERR_UNSUPPORTED_ACTION:
         return OS_ERR_UNSUPPORTED_ACTION;
+    default:
+        return OS_ERR_INTERNAL_ERROR;
+    }
+}
+
+/* Convert a NAT error to OS error */
+static fw_os_err_t fw_nat_err_to_os_err(fw_nat_err_t nat_err)
+{
+    switch (nat_err) {
+    case NAT_ERR_OKAY:
+        return OS_ERR_OKAY;
     default:
         return OS_ERR_INTERNAL_ERROR;
     }
@@ -509,6 +521,42 @@ static mp_obj_t rule_get_nth(mp_obj_t interface_idx_in, mp_obj_t protocol_in, mp
 
 static MP_DEFINE_CONST_FUN_OBJ_3(rule_get_nth_obj, rule_get_nth);
 
+/* Enable or disable NAT on an interface */
+static mp_obj_t nat_set_enabled(mp_obj_t interface_idx_in, mp_obj_t enable_in)
+{
+    uint8_t interface_idx = mp_obj_get_int(interface_idx_in);
+    if (!check_interface_index(interface_idx)) {
+        return mp_const_none;
+    }
+    bool enabled = mp_obj_is_true(enable_in);
+
+    microkit_mr_set(NAT_SET_ENABLED_ARG_ENABLE, enabled ? 1 : 0);
+    microkit_msginfo msginfo = microkit_ppcall(fw_config.interfaces[interface_idx].nat_update_ch,
+                                               microkit_msginfo_new(NAT_SET_ENABLED, NAT_SET_ENABLED_NUM_ARGS));
+    fw_os_err_t os_err = fw_nat_err_to_os_err(microkit_mr_get(NAT_RET_ERR));
+    if (os_err != OS_ERR_OKAY) {
+        raise_error(os_err);
+        return mp_const_none;
+    }
+
+    return mp_const_none;
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_2(nat_set_enabled_obj, nat_set_enabled);
+
+/* Get status of NAT on an interface */
+static mp_obj_t nat_get_enabled(mp_obj_t interface_idx_in)
+{
+    uint8_t interface_idx = mp_obj_get_int(interface_idx_in);
+    if (!check_interface_index(interface_idx)) {
+        return mp_const_none;
+    }
+
+    return mp_obj_new_bool(fw_interface_state[interface_idx].nat_port_tables[0]->enabled);
+}
+
+static MP_DEFINE_CONST_FUN_OBJ_1(nat_get_enabled_obj, nat_get_enabled);
+
 static const mp_rom_map_elem_t lions_firewall_module_globals_table[] = {
     { MP_OBJ_NEW_QSTR(MP_QSTR___name__), MP_ROM_QSTR(MP_QSTR_lions_firewall) },
     { MP_ROM_QSTR(MP_QSTR_interface_ip_get), MP_ROM_PTR(&interface_get_ip_obj) },
@@ -527,6 +575,8 @@ static const mp_rom_map_elem_t lions_firewall_module_globals_table[] = {
     { MP_ROM_QSTR(MP_QSTR_rule_count), MP_ROM_PTR(&rule_count_obj) },
     { MP_ROM_QSTR(MP_QSTR_filter_get_default_action), MP_ROM_PTR(&filter_get_default_action_obj) },
     { MP_ROM_QSTR(MP_QSTR_filter_set_default_action), MP_ROM_PTR(&filter_set_default_action_obj) },
+    { MP_ROM_QSTR(MP_QSTR_nat_set_enabled), MP_ROM_PTR(&nat_set_enabled_obj) },
+    { MP_ROM_QSTR(MP_QSTR_nat_get_enabled), MP_ROM_PTR(&nat_get_enabled_obj) },
 };
 
 static MP_DEFINE_CONST_DICT(lions_firewall_module_globals, lions_firewall_module_globals_table);

@@ -37,18 +37,31 @@ typedef struct fw_data_connection_resource {
     device_region_resource_t data;
 } fw_data_connection_resource_t;
 
+typedef struct fw_nat_port_table_config {
+    region_resource_t port_table;
+    uint8_t protocol;
+    uint16_t base_port;
+    uint16_t capacity;
+    bool enabled;
+} fw_nat_port_table_config_t;
+
 typedef struct fw_net_virt_tx_config {
     uint8_t interface;
+    uint32_t ip;
     fw_connection_resource_t active_clients[FW_MAX_FW_CLIENTS];
     uint8_t num_active_clients;
     device_region_resource_t data_regions[FW_MAX_INTERFACES];
     uint8_t num_data_regions;
     fw_data_connection_resource_t free_clients[FW_MAX_FW_CLIENTS];
     uint8_t num_free_clients;
+    fw_nat_port_table_config_t nat_configs[FW_MAX_FILTERS];
+    uint8_t num_nat_configs;
+    uint8_t webserver_ch;   /* PPC channel from webserver for NAT enable/disable */
 } fw_net_virt_tx_config_t;
 
 typedef struct fw_net_virt_rx_config {
     uint8_t interface;
+    uint32_t ip;
     /* Eth-type of traffic to be routed to each client */
     uint16_t active_client_ethtypes[SDDF_NET_MAX_CLIENTS];
     /* Sub-type of traffic to be routed to each client. If ethtype == IPv4, this
@@ -57,6 +70,8 @@ typedef struct fw_net_virt_rx_config {
     uint16_t active_client_subtypes[SDDF_NET_MAX_CLIENTS];
     fw_connection_resource_t free_clients[FW_MAX_FW_CLIENTS];
     uint8_t num_free_clients;
+    fw_nat_port_table_config_t nat_configs[FW_MAX_FILTERS];
+    uint8_t num_nat_configs;
 } fw_net_virt_rx_config_t;
 
 typedef struct fw_arp_connection {
@@ -158,6 +173,9 @@ typedef struct fw_webserver_interface_config {
     uint8_t num_filters;
     region_resource_t data;
     fw_connection_resource_t rx_free;
+    fw_nat_port_table_config_t nat_configs[FW_MAX_FILTERS];
+    uint8_t num_nat_configs;
+    uint8_t nat_update_ch;
 } fw_webserver_interface_config_t;
 
 typedef struct fw_webserver_config {

@@ -11,42 +11,42 @@
 # Generates firewall_network_virt_rx.elf firewall_network_virt_tx.elf
 # Requires ${SDDF}/util/util.mk to build the utility library for debug output
 
-FIREWALL_NETWORK_COMPONENTS_DIR := $(abspath $(dir $(lastword ${MAKEFILE_LIST})))
-FIREWALL_NETWORK_IMAGES:= firewall_network_virt_rx.elf firewall_network_virt_tx.elf
-firewall_network/net_components/%.o: ${FIREWALL_COMPONENTS}/%.c
+NETWORK_COMPONENTS_DIR := $(abspath $(dir $(lastword ${MAKEFILE_LIST})))
+NETWORK_IMAGES:= firewall_network_virt_rx.elf firewall_network_virt_tx.elf
+network/components/%.o: ${FIREWALL_NET_COMPONENTS}/%.c
 	${CC} ${CFLAGS} -c -o $@ $<
 
-FIREWALL_NETWORK_COMPONENT_OBJ := $(addprefix firewall_network/net_components/, network_virt_tx.o network_virt_rx.o)
+NETWORK_COMPONENT_OBJ := $(addprefix network/components/, firewall_network_virt_rx.o firewall_network_virt_tx.o nat_module.o)
 
-CHECK_FIREWALL_NETWORK_FLAGS_MD5:=.firewall_network_cflags-$(shell echo -- ${CFLAGS} ${CFLAGS_network} | shasum | sed 's/ *-//')
+CHECK_NETWORK_FLAGS_MD5:=.firewall_network_cflags-$(shell echo -- ${CFLAGS} ${CFLAGS_network} | shasum | sed 's/ *-//')
 
-${CHECK_FIREWALL_NETWORK_FLAGS_MD5}:
+${CHECK_NETWORK_FLAGS_MD5}:
 	-rm -f .firewall_network_cflags-*
 	touch $@
 
 #vpath %.c ${SDDF}/network/components
 
 
-${FIREWALL_NETWORK_IMAGES}: LIBS := libsddf_util_debug.a ${LIBS}
+${NETWORK_IMAGES}: LIBS := libsddf_util_debug.a ${LIBS}
 
-${FIREWALL_NETWORK_COMPONENT_OBJ}: |firewall_network/net_components $(SDDF_LIBC_INCLUDE)
-${FIREWALL_NETWORK_COMPONENT_OBJ}: ${CHECK_FIREWALL_NETWORK_FLAGS_MD5}
-${FIREWALL_NETWORK_COMPONENT_OBJ}: CFLAGS+=${CFLAGS_FIREWALL_NETWORK}
+${NETWORK_COMPONENT_OBJ}: |network/components $(SDDF_LIBC_INCLUDE)
+${NETWORK_COMPONENT_OBJ}: ${CHECK_NETWORK_FLAGS_MD5}
+${NETWORK_COMPONENT_OBJ}: CFLAGS+=${CFLAGS_network}
 
-firewall_network/net_components/firewall_network_virt_%.o: ${SDDF}/firewall_network/net_components/virt_%.c |firewall_network/net_components
-	${CC} ${CFLAGS} -c -o $@ $<
+firewall_network_virt_rx.elf: network/components/firewall_network_virt_rx.o network/components/nat_module.o | network/components
+	${LD} ${LDFLAGS} $^ ${LIBS} -o $@
 
-%.elf: firewall_network/net_components/%.o |firewall_network/net_components
-	${LD} ${LDFLAGS} -o $@ $< ${LIBS}
+firewall_network_virt_tx.elf: network/components/firewall_network_virt_tx.o network/components/nat_module.o | network/components
+	${LD} ${LDFLAGS} $^ ${LIBS} -o $@
 
 clean::
 	${RM} -f firewall_network_virt_[rt]x.[od]
 
 clobber::
-	${RM} -f ${FIREWALL_NETWORK_IMAGES}
-	rmdir firewall_network/net_components
+	${RM} -f ${NETWORK_IMAGES}
+	rmdir network/components
 
-firewall_network/net_components:
+network/components:
 	mkdir -p $@
 
--include ${FIREWALL_NETWORK_COMPONENTS_OBJS:.o=.d}
+-include ${NETWORK_COMPONENT_OBJ:.o=.d}

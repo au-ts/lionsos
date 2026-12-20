@@ -230,5 +230,8 @@ void init_firewall_webserver(void)
         for (uint8_t j = 0; j < fw_config.interfaces[i].num_filters; j++) {
             fw_interface_state[i].filter_states[j].rule_table = fw_config.interfaces[i].filters[j].rules.vaddr;
         }
+        for (uint8_t j = 0; j < fw_config.interfaces[i].num_nat_configs; j++) {
+            fw_interface_state[i].nat_port_tables[j] = (fw_nat_port_table_t *)fw_config.interfaces[i].nat_configs[j].port_table.vaddr;
+        }
     }
 }

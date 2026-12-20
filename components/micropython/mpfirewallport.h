@@ -12,6 +12,7 @@
 #include <lions/firewall/config.h>
 #include <lions/firewall/filter.h>
 #include <lions/firewall/routing.h>
+#include <lions/firewall/nat_module.h>
 #include <lwip/pbuf.h>
 
 /**
@@ -24,6 +25,7 @@ extern fw_webserver_config_t fw_config;
  * interface.
  */
 typedef struct fw_webserver_interface_state {
+    fw_nat_port_table_t *nat_port_tables[FW_MAX_FILTERS];
     fw_filter_state_t filter_states[FW_MAX_FILTERS];
     bool ping_enabled;
 } fw_webserver_interface_state_t;

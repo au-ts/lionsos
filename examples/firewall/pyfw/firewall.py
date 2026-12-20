@@ -141,6 +141,19 @@ class Firewall(Subsystem):
                 iface.add_rx_free_client(self.webserver)
             )
 
+            # Webserver has access to NAT port mapping tables
+            self.webserver.config["interfaces"][idx]["nat_configs"].extend(
+                iface.map_nat_port_tables(self.webserver)
+            )
+            self.webserver.config["interfaces"][idx]["num_nat_configs"] = len(
+                self.webserver.config["interfaces"][idx]["nat_configs"]
+            )
+
+            # Webserver can PPC to transmit virtualiser to enable/disable NAT
+            self.webserver.config["interfaces"][idx]["nat_update_ch"] = (
+                iface.connect_webserver(self.webserver)
+            )
+
             if idx == WEBSERVER_TX_IFACE_IDX:
                 # Webserver requires LWIP
                 sDDFLWIP(iface.sddf_net, self.webserver)

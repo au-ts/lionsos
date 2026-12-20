@@ -37,6 +37,9 @@ class Webserver(ProtectionDomain):
                     "num_filters": 0,
                     "data": None,
                     "rx_free": None,
+                    "nat_configs": [],
+                    "num_nat_configs": 0,
+                    "nat_update_ch": None,
                 }
                 for iface in interfaces
             ],
@@ -51,7 +54,9 @@ class Webserver(ProtectionDomain):
             self.config["router"] is not None and self.config["arp_queue"] is not None
         )
         assert any(
-            iface["data"] is not None and iface["rx_free"] is not None
+            iface["data"] is not None
+            and iface["rx_free"] is not None
+            and iface["nat_update_ch"]
             for iface in self.config["interfaces"]
         )
         # Update filter counts for each interface

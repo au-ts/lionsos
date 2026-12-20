@@ -6,6 +6,12 @@ from typing import List, Tuple
 
 
 @dataclass
+class FwNatConfig:
+    enabled: bool
+    protocol_base_port: list[Tuple[int, int]]
+
+
+@dataclass
 class FwInterfaceConfig:
     # Name of the interface
     name: str
@@ -15,6 +21,7 @@ class FwInterfaceConfig:
     subnet_bits: int
     iface_priority: int
     filter_config: dict[int, list[ConfigStruct]]
+    nat_config: FwNatConfig
 
     @property
     def ip_int(self) -> int:

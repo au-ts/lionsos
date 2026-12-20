@@ -1,7 +1,7 @@
 # Copyright 2026, UNSW SPDX-License-Identifier: BSD-2-Clause
 
 from enum import Enum
-from pyfw.interface_config import FwInterfaceConfig
+from pyfw.interface_config import FwInterfaceConfig, FwNatConfig
 from pyfw.util import FwRuleConfigStruct, FwRoutingEntryFactory
 
 ### ----------------------------------------------------------------------- ###
@@ -51,7 +51,7 @@ supported_filter_actions = {
 
 
 ### ----------------------------------------------------------------------- ###
-### Network interface and system configuration
+### Network interface and system configuration ###
 ### ----------------------------------------------------------------------- ###
 
 # Highest priority firewall interface component
@@ -71,6 +71,9 @@ interfaces = [
             0x06: [FwRuleConfigStruct(FilterActions.ALLOW, default=True)],
             0x11: [FwRuleConfigStruct(FilterActions.ALLOW, default=True)],
         },
+        nat_config=FwNatConfig(
+            enabled=True, protocol_base_port=[(0x06, 32768), (0x11, 33280)]
+        ),
     ),
     FwInterfaceConfig(
         name="internal0",
@@ -84,6 +87,9 @@ interfaces = [
             0x06: [FwRuleConfigStruct(FilterActions.ALLOW, default=True)],
             0x11: [FwRuleConfigStruct(FilterActions.ALLOW, default=True)],
         },
+        nat_config=FwNatConfig(
+            enabled=False, protocol_base_port=[(0x06, 33792), (0x11, 34304)]
+        ),
     ),
     FwInterfaceConfig(
         name="internal1",
@@ -97,6 +103,9 @@ interfaces = [
             0x06: [FwRuleConfigStruct(FilterActions.ALLOW, default=True)],
             0x11: [FwRuleConfigStruct(FilterActions.ALLOW, default=True)],
         },
+        nat_config=FwNatConfig(
+            enabled=False, protocol_base_port=[(0x06, 34816), (0x11, 35328)]
+        ),
     ),
 ]
 
@@ -114,6 +123,10 @@ ETH_TYPE_ARP = 0x0806
 # Ethernet ARP opcodes
 ARP_ETH_OPCODE_REQ = 1
 ARP_ETH_OPCODE_RES = 2
+
+# NAT port range limits
+NAT_BASE_PORT_MIN = 1024
+NAT_BASE_PORT_MAX = 65535
 
 ### ----------------------------------------------------------------------- ###
 ### Data structure capacities ###
@@ -139,3 +152,6 @@ FILTER_RULES_CAPACITY = 256
 
 # Number of connections each filter can track simultaneously
 FILTER_INSTANCES_CAPACITY = 256
+
+# Number of NAT port mappings in each port mapping table
+NAT_PORT_TABLE_CAPACITY = 512
