@@ -26,9 +26,6 @@ fw_queue_t fw_active_clients[FW_MAX_FW_CLIENTS];
 
 uint32_t num_queued_to_driver;
 
-/* Alternate which client group goes first each pass*/
-bool net_clients_go_first = true;
-
 static inline bool driver_queue_has_space(void)
 {
     return num_queued_to_driver < tx_queue_drv.capacity;
