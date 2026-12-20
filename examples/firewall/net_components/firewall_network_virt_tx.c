@@ -10,6 +10,7 @@
 #include <sddf/util/cache.h>
 #include <sddf/util/util.h>
 #include <sddf/util/printf.h>
+#include <sddf/resources/device.h>
 #include <lions/firewall/common.h>
 #include <lions/firewall/config.h>
 #include <lions/firewall/queue.h>
@@ -58,6 +59,24 @@ static int extract_offset_fw_client(uintptr_t *phys)
     return -1;
 }
 
+static bool forward_packet(net_buff_desc_t buffer, device_region_resource_t *client_data, uint32_t client_capacity)
+{
+    if (buffer.io_or_offset % NET_BUFFER_SIZE || buffer.io_or_offset >= NET_BUFFER_SIZE * client_capacity) {
+        LOG_FIREWALL("VIRT_TX", "Interface %u: Client provided offset %lx which is not buffer aligned or "
+                     "outside of buffer region\n", fw_config.interface, buffer.io_or_offset);
+        return false;
+    }
+
+    uintptr_t buffer_vaddr = buffer.io_or_offset + (uintptr_t)client_data->region.vaddr;
+    cache_clean(buffer_vaddr, buffer_vaddr + buffer.len);
+    buffer.io_or_offset = buffer.io_or_offset + client_data->io_addr;
+
+    int err = net_enqueue_active(&tx_queue_drv, buffer);
+    assert(!err);
+    num_queued_to_driver++;
+    return true;
+}
+
 /* Forwards one buffer for this client, if it has one. The caller must have
 already checked driver_queue_has_space(). */
 static bool tx_provide_net_client(uint32_t client)
@@ -70,23 +89,12 @@ static bool tx_provide_net_client(uint32_t client)
     int err = net_dequeue_active(&tx_queue_clients[client], &buffer);
     assert(!err);
 
-    if (buffer.io_or_offset % NET_BUFFER_SIZE
-        || buffer.io_or_offset >= NET_BUFFER_SIZE * tx_queue_clients[client].capacity) {
-        sddf_dprintf("VIRT TX LOG, Interface %u: Client provided offset %lx which is not buffer aligned or "
-                     "outside of buffer region\n",
-                     fw_config.interface, buffer.io_or_offset);
+    if (!forward_packet(buffer, &config.clients[client].regions[0].data, tx_queue_clients[client].capacity)) {
         err = net_enqueue_free(&tx_queue_clients[client], buffer);
         assert(!err);
         return false;
     }
 
-    uintptr_t buffer_vaddr = buffer.io_or_offset + (uintptr_t)config.clients[client].regions[0].data.region.vaddr;
-    cache_clean(buffer_vaddr, buffer_vaddr + buffer.len);
-    buffer.io_or_offset = buffer.io_or_offset + config.clients[client].regions[0].data.io_addr;
-
-    err = net_enqueue_active(&tx_queue_drv, buffer);
-    assert(!err);
-    num_queued_to_driver++;
     return true;
 }
 
@@ -99,62 +107,11 @@ static bool tx_provide_fw_client(uint32_t client)
     fw_buff_desc_t buffer;
     int err = fw_dequeue(&fw_active_clients[client], &buffer);
     assert(!err);
-
-    assert(buffer.offset % NET_BUFFER_SIZE == 0
-           && buffer.offset < NET_BUFFER_SIZE * fw_active_clients[client].capacity);
     assert(buffer.interface < fw_config.num_data_regions);
+    net_buff_desc_t net_buffer = { .io_or_offset = buffer.offset, .len = buffer.len };
 
-    uintptr_t buffer_vaddr = buffer.offset + (uintptr_t)fw_config.data_regions[buffer.interface].region.vaddr;
-    cache_clean(buffer_vaddr, buffer_vaddr + buffer.len);
-    uintptr_t io_addr = buffer.offset + fw_config.data_regions[buffer.interface].io_addr;
-
-    net_buff_desc_t net_buffer = { .io_or_offset = io_addr, .len = buffer.len };
-    err = net_enqueue_active(&tx_queue_drv, net_buffer);
-    assert(!err);
-    num_queued_to_driver++;
+    assert(forward_packet(net_buffer, &fw_config.data_regions[buffer.interface], fw_active_clients[client].capacity));
     return true;
-}
-
-/* Next client to serve in each group */
-static uint32_t net_client_cursor;
-static uint32_t fw_client_cursor;
-
-/* One buffer per net client, starting from net_client_cursor. */
-static bool tx_provide_net_clients_pass(void)
-{
-    bool enqueued = false;
-    for (uint32_t i = 0; i < config.num_clients && driver_queue_has_space(); i++) {
-        enqueued |= tx_provide_net_client(net_client_cursor);
-        net_client_cursor = (net_client_cursor + 1) % config.num_clients;
-    }
-    return enqueued;
-}
-
-static bool tx_provide_fw_clients_pass(void)
-{
-    bool enqueued = false;
-    for (uint32_t i = 0; i < fw_config.num_active_clients && driver_queue_has_space(); i++) {
-        enqueued |= tx_provide_fw_client(fw_client_cursor);
-        fw_client_cursor = (fw_client_cursor + 1) % fw_config.num_active_clients;
-    }
-    return enqueued;
-}
-
-static bool clients_have_buffers(void)
-{
-    for (uint32_t client = 0; client < config.num_clients; client++) {
-        if (!net_queue_empty_active(&tx_queue_clients[client])) {
-            return true;
-        }
-    }
-
-    for (uint32_t client = 0; client < fw_config.num_active_clients; client++) {
-        if (!fw_queue_empty(&fw_active_clients[client])) {
-            return true;
-        }
-    }
-
-    return false;
 }
 
 static void tx_provide(void)
@@ -163,15 +120,16 @@ static void tx_provide(void)
     bool reprocess = true;
 
     while (reprocess) {
-        while (driver_queue_has_space() && clients_have_buffers()) {
-            if (net_clients_go_first) {
-                enqueued |= tx_provide_net_clients_pass();
-                enqueued |= tx_provide_fw_clients_pass();
-            } else {
-                enqueued |= tx_provide_fw_clients_pass();
-                enqueued |= tx_provide_net_clients_pass();
+        bool enqueued_in_pass = true;
+        while (driver_queue_has_space() && enqueued_in_pass) {
+            enqueued_in_pass = false;
+            for (uint8_t client = 0; client < fw_config.num_active_clients && driver_queue_has_space(); client++) {
+                enqueued_in_pass |= tx_provide_fw_client(client);
             }
-            net_clients_go_first = !net_clients_go_first;
+            for (uint8_t client = 0; client < config.num_clients && driver_queue_has_space(); client++) {
+                enqueued_in_pass |= tx_provide_net_client(client);
+            }
+            enqueued |= enqueued_in_pass;
         }
 
         reprocess = false;
@@ -180,6 +138,7 @@ static void tx_provide(void)
             if (driver_queue_has_space() && !net_queue_empty_active(&tx_queue_clients[client])) {
                 net_cancel_signal_active(&tx_queue_clients[client]);
                 reprocess = true;
+                break;
             }
         }
     }
