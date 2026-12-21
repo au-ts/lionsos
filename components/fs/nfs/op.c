@@ -38,7 +38,7 @@ extern struct fs_queue *fs_command_queue;
 extern struct fs_queue *fs_completion_queue;
 extern char *fs_share;
 
-char path_buffer[FS_MAX_PATH_LENGTH + 1][2];
+char path_buffer[2][FS_MAX_PATH_LENGTH + 1];
 
 struct continuation {
     uint64_t request_id;
@@ -577,7 +577,7 @@ void handle_rename(fs_cmd_t cmd) {
         status = FS_STATUS_INVALID_PATH;
         goto fail_buffer;
     }
-    err = fs_copy_client_path(new_path, fs_share, CLIENT_SHARE_SIZE, params.old_path);
+    err = fs_copy_client_path(new_path, fs_share, CLIENT_SHARE_SIZE, params.new_path);
     if (err) {
         dlog("invalid path buffer provided");
         status = FS_STATUS_INVALID_PATH;
@@ -773,10 +773,10 @@ fail_buffer:
 }
 
 void dir_remove_cb(int status, struct nfs_context *nfs, void *data, void *private_data) {
-    struct continuation *cont = continuation_alloc();
+    struct continuation *cont = private_data;
     fs_cmpl_t cmpl = { .id = cont->request_id, .status = FS_STATUS_SUCCESS, .data = {0} };
     if (status != 0) {
-        dlog("failed to write to file: %d (%s)", status, (char *)data);
+        dlog("failed to remove dir: %d (%s)", status, (char *)data);
         cmpl.status = FS_STATUS_ERROR;
     }
     continuation_free(cont);
